@@ -47,7 +47,7 @@ final class ModCommand implements Command {
         Set<String> names = new HashSet<>();
         for (String word : this.words.split("\\s+")) {
             Part part = part(word);
-            Part last = parts.isEmpty() ? null : parts.getLast();
+            Part last = parts.isEmpty() ? null : parts.get(parts.size() - 1);
             if (last == null && part.kind != Kind.FIXED) throw wrong("has to start with a word");
             if (last != null && last.kind == Kind.TEXT) throw wrong("can't have anything after " + last.name + ", text takes the rest of the line");
             if (last != null && last.optional && !part.optional) throw wrong("can only have [optional] values at the end");
