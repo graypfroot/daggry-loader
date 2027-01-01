@@ -1,6 +1,8 @@
 package daggry.loader;
 
 import daggry.api.Data;
+import daggry.api.Living;
+import daggry.api.Place;
 import daggry.api.Player;
 import daggry.api.Thing;
 
@@ -9,45 +11,116 @@ import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameType;
 
 final class Person extends Being implements Player {
-    private final ServerPlayer player;
+    private ServerPlayer player;
 
     Person(LoadedMod mod, net.minecraft.world.entity.player.Player real) {
         super(mod, real);
         this.player = (ServerPlayer) real;
     }
 
+    private ServerPlayer player() {
+        MinecraftServer server = Live.current();
+        ServerPlayer now = server == null ? null : server.getPlayerList().getPlayer(player.getUUID());
+        if (now != null) player = now;
+        return player;
+    }
+
+    @Override
+    Entity real() {
+        return player();
+    }
+
+    @Override
+    boolean gone() {
+        MinecraftServer server = Live.current();
+        return server == null || server.getPlayerList().getPlayer(player.getUUID()) == null;
+    }
+
+    @Override
+    public String uuid() {
+        return player.getUUID().toString();
+    }
+
+    @Override
+    public boolean online() {
+        return !gone() && Events.here(player);
+    }
+
+    @Override
+    public boolean canCheat() {
+        return Bits.op(player());
+    }
+
+    @Override
+    public void kick(String why) {
+        if (gone()) return;
+        if (Bits.host(player())) throw new IllegalStateException("can't kick " + name() + ", it's their world");
+        player().connection.disconnect(Component.literal(why));
+    }
+
+    @Override
+    public boolean canSend() {
+        return !gone() && Hello.has(player.getUUID(), mod.id);
+    }
+
+    @Override
+    public void send(String message, Object... values) {
+        String packed = mod.pack(mod.screen.letters, message, values, "client.onReceive");
+        if (packed != null && canSend()) player().connection.send(Wire.down("msg/" + mod.id + "/" + message + "/" + packed));
+    }
+
+    @Override
+    public int ping() {
+        return Track.ping(player());
+    }
+
+    @Override
+    public Place saw(Living other) {
+        Entity seen = ((Being) other).real();
+        var box = Track.seen(player(), seen);
+        return new Place(Bits.name(seen.level()), (box.minX + box.maxX) / 2, box.minY, (box.minZ + box.maxZ) / 2, seen.getYRot(), seen.getXRot());
+    }
+
     @Override
     public void tell(String text) {
-        player.sendSystemMessage(Component.literal(text));
+        if (gone()) return;
+        player().sendSystemMessage(Component.literal(text));
     }
 
     @Override
     public void hint(String text) {
-        player.connection.send(new ClientboundSetActionBarTextPacket(Component.literal(text)));
+        if (gone()) return;
+        player().connection.send(new ClientboundSetActionBarTextPacket(Component.literal(text)));
     }
 
     @Override
     public void title(String big, String small) {
-        player.connection.send(new ClientboundSetSubtitleTextPacket(Component.literal(small)));
-        player.connection.send(new ClientboundSetTitleTextPacket(Component.literal(big)));
+        if (gone()) return;
+        player().connection.send(new ClientboundSetSubtitleTextPacket(Component.literal(small)));
+        player().connection.send(new ClientboundSetTitleTextPacket(Component.literal(big)));
     }
 
     @Override
     public void sound(String sound) {
-        player.connection.send(new ClientboundSoundPacket(Bits.sound(sound), SoundSource.PLAYERS, player.getX(), player.getY(), player.getZ(), 1, 1, player.getRandom().nextLong()));
+        if (gone()) return;
+        player().connection.send(new ClientboundSoundPacket(Bits.sound(sound), SoundSource.PLAYERS, player().getX(), player().getY(), player().getZ(), 1, 1, player().getRandom().nextLong()));
     }
 
     @Override
     public void give(String item, int count) {
+        Bits.item(item);
+        if (gone()) return;
         Items.each(item, count, stack -> {
-            if (!player.getInventory().add(stack)) Bits.drop(player, stack);
+            if (!player().getInventory().add(stack)) Bits.drop(player(), stack);
         });
     }
 
@@ -56,7 +129,7 @@ final class Person extends Being implements Player {
         Bits.item(item);
         String id = ModRecipe.full(item);
         int count = 0;
-        Inventory all = player.getInventory();
+        Inventory all = player().getInventory();
         for (int i = 0; i < all.getContainerSize(); i++) {
             ItemStack stack = all.getItem(i);
             if (!stack.isEmpty() && Bits.id(stack).equals(id)) count += stack.getCount();
@@ -67,9 +140,9 @@ final class Person extends Being implements Player {
     @Override
     public boolean take(String item, int count) {
         if (count < 1) throw new IllegalArgumentException("can't take " + count + " of " + item);
-        if (count(item) < count) return false;
+        if (gone() || count(item) < count) return false;
         String id = ModRecipe.full(item);
-        Inventory all = player.getInventory();
+        Inventory all = player().getInventory();
         for (int i = 0; i < all.getContainerSize() && count > 0; i++) {
             ItemStack stack = all.getItem(i);
             if (stack.isEmpty() || !Bits.id(stack).equals(id)) continue;
@@ -83,55 +156,58 @@ final class Person extends Being implements Player {
 
     @Override
     public Thing holding() {
-        String id = Bits.id(player.getMainHandItem());
+        String id = Bits.id(player().getMainHandItem());
         return () -> id;
     }
 
     @Override
     public int food() {
-        return player.getFoodData().getFoodLevel();
+        return player().getFoodData().getFoodLevel();
     }
 
     @Override
     public void food(int food) {
         if (food < 0 || food > 20) throw new IllegalArgumentException("food has to be 0 to 20, not " + food);
-        player.getFoodData().setFoodLevel(food);
+        if (gone()) return;
+        player().getFoodData().setFoodLevel(food);
     }
 
     @Override
     public int levels() {
-        return player.experienceLevel;
+        return player().experienceLevel;
     }
 
     @Override
     public void giveXp(int points) {
-        player.giveExperiencePoints(points);
+        if (gone()) return;
+        player().giveExperiencePoints(points);
     }
 
     @Override
     public String mode() {
-        return player.gameMode.getGameModeForPlayer().getName();
+        return player().gameMode.getGameModeForPlayer().getName();
     }
 
     @Override
     public void mode(String mode) {
         GameType type = GameType.byName(mode, null);
         if (type == null) throw new IllegalArgumentException("mode has to be survival, creative, adventure or spectator, not " + mode);
-        player.setGameMode(type);
+        if (gone()) return;
+        player().setGameMode(type);
     }
 
     @Override
     public boolean sneaking() {
-        return player.isShiftKeyDown();
+        return player().isShiftKeyDown();
     }
 
     @Override
     public boolean sprinting() {
-        return player.isSprinting();
+        return player().isSprinting();
     }
 
     @Override
     public Data data() {
-        return Saves.of(mod, player.getUUID().toString());
+        return Saves.of(mod, player().getUUID().toString());
     }
 }

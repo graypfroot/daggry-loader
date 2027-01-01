@@ -25,11 +25,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 final class Commands {
     private static final Set<String> told = ConcurrentHashMap.newKeySet();
 
     static void register(CommandDispatcher<CommandSourceStack> to) {
+        admin(to);
         for (LoadedMod mod : Mods.all) {
             for (ModCommand.Node node : mod.commands.next.values()) {
                 String name = node.part.name();
@@ -40,6 +42,23 @@ final class Commands {
                 to.getRoot().addChild(build(node, Set.of()).build());
             }
         }
+    }
+
+    private static void admin(CommandDispatcher<CommandSourceStack> to) {
+        Predicate<CommandSourceStack> cheats = net.minecraft.commands.Commands.hasPermission(CommandPermissionLevels.LEVEL_GAMEMASTERS);
+        var all = net.minecraft.commands.Commands.literal("daggry").executes(context -> tell(context, Admin::list));
+        all.then(net.minecraft.commands.Commands.literal("errors").executes(context -> tell(context, Admin::errors)));
+        all.then(net.minecraft.commands.Commands.literal("reload").executes(context -> tell(context, Admin::reload)));
+        all.then(net.minecraft.commands.Commands.literal("on").then(net.minecraft.commands.Commands.argument("mod", StringArgument.word())
+            .executes(context -> tell(context, () -> Admin.on(StringArgument.getString(context, "mod"))))));
+        if (Mods.server()) all.requires(cheats);
+        to.register(all);
+    }
+
+    private static int tell(CommandContext<CommandSourceStack> context, Supplier<String> text) {
+        if (!Admin.allowed(context.getSource())) return fail(context.getSource(), "only the host can use that");
+        context.getSource().sendSystemMessage(Component.literal(text.get()));
+        return 1;
     }
 
     private static ArgumentBuilder<CommandSourceStack, ?> build(ModCommand.Node node, Set<String> before) {
@@ -67,7 +86,7 @@ final class Commands {
             case DECIMAL -> DoubleArgument.doubleArg();
             case PLAYER -> EntityArgument.player();
             case ITEM -> ItemArgument.item();
-            case FIXED -> throw new IllegalStateException();
+            default -> throw new IllegalStateException();
         };
     }
 
@@ -90,7 +109,7 @@ final class Commands {
             });
         }
         boolean[] nobody = new boolean[1];
-        mod.run("when /" + command.words + " was used", () -> {
+        boolean worked = mod.run("when /" + command.words + " was used", () -> {
             try {
                 command.run.accept(new Use(command, from, values));
             } catch (NeedsPlayer error) {
@@ -98,7 +117,8 @@ final class Commands {
             }
         });
         if (nobody[0]) return fail(from, "only a player can use that");
-        if (mod.off) return from.getPlayer() != null && Reload.on ? 0 : fail(from, mod.id + " broke, so it's turned off now");
+        if (!worked && from.getPlayer() != null && Side.now.shows(from.getPlayer())) return 0;
+        if (!worked) return fail(from, mod.off ? mod.id + " broke, so it's turned off now" : mod.id + " has a problem with that");
         return 1;
     }
 

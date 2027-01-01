@@ -10,11 +10,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class ModCommand implements Command {
-    enum Kind { FIXED, WORD, TEXT, NUMBER, DECIMAL, PLAYER, ITEM }
+    enum Kind { FIXED, WORD, TEXT, NUMBER, DECIMAL, PLAYER, ITEM, YES, PLACE }
 
     record Part(String name, Kind kind, int min, int max, boolean optional) {}
 
@@ -46,7 +47,7 @@ final class ModCommand implements Command {
         this.run = run;
         Set<String> names = new HashSet<>();
         for (String word : this.words.split("\\s+")) {
-            Part part = part(word);
+            Part part = part(word, false, this::wrong);
             Part last = parts.isEmpty() ? null : parts.get(parts.size() - 1);
             if (last == null && part.kind != Kind.FIXED) throw wrong("has to start with a word");
             if (last != null && last.kind == Kind.TEXT) throw wrong("can't have anything after " + last.name + ", text takes the rest of the line");
@@ -56,10 +57,10 @@ final class ModCommand implements Command {
         }
     }
 
-    private Part part(String word) {
+    static Part part(String word, boolean message, Function<String, IllegalArgumentException> wrong) {
         if (word.matches("[a-z0-9_-]+")) return new Part(word, Kind.FIXED, 0, 0, false);
         Matcher value = VALUE.matcher(word);
-        if (!value.matches() || value.group(1).equals("<") != value.group(4).equals(">")) throw wrong("has \"" + word + "\", which isn't a lowercase word, <value> or [value]");
+        if (!value.matches() || value.group(1).equals("<") != value.group(4).equals(">")) throw wrong.apply("has \"" + word + "\", which isn't a lowercase word, <value> or [value]");
         String name = value.group(2), type = value.group(3);
         boolean optional = value.group(1).equals("[");
         if (type == null) type = "word";
@@ -70,9 +71,9 @@ final class ModCommand implements Command {
                 min = Integer.parseInt(range[0]);
                 max = Integer.parseInt(range[1]);
             } catch (NumberFormatException error) {
-                throw wrong("has a number that's too big in " + word);
+                throw wrong.apply("has a number that's too big in " + word);
             }
-            if (min > max) throw wrong("has the numbers the wrong way round in " + word);
+            if (min > max) throw wrong.apply("has the numbers the wrong way round in " + word);
             return new Part(name, Kind.NUMBER, min, max, optional);
         }
         Kind kind = switch (type) {
@@ -82,8 +83,11 @@ final class ModCommand implements Command {
             case "decimal" -> Kind.DECIMAL;
             case "player" -> Kind.PLAYER;
             case "item" -> Kind.ITEM;
-            default -> throw wrong("has \"" + type + "\", use word, text, number, decimal, player, item or a range like 1-64");
+            case "yes" -> message ? Kind.YES : null;
+            case "place" -> message ? Kind.PLACE : null;
+            default -> null;
         };
+        if (kind == null) throw wrong.apply("has \"" + type + "\", use word, text, number, decimal, player, item" + (message ? ", yes, place" : "") + " or a range like 1-64");
         return new Part(name, kind, Integer.MIN_VALUE, Integer.MAX_VALUE, optional);
     }
 

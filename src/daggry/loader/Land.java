@@ -1,6 +1,7 @@
 package daggry.loader;
 
 import daggry.api.Block;
+import daggry.api.Look;
 import daggry.api.Mob;
 import daggry.api.Place;
 import daggry.api.Player;
@@ -12,6 +13,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +28,12 @@ record Land(LoadedMod mod, ServerLevel real) implements World {
     public Block block(Place place) {
         String id = Bits.id(real.getBlockState(Live.spot(place)).getBlock());
         return () -> id.equals("minecraft:cave_air") ? "minecraft:air" : id;
+    }
+
+    @Override
+    public Look look(Place from, double distance) {
+        Live.spot(from);
+        return Sight.look(mod, real, null, new Vec3(from.x(), from.y(), from.z()), Vec3.directionFromRotation(from.pitch(), from.yaw()), distance);
     }
 
     @Override
@@ -74,7 +82,7 @@ record Land(LoadedMod mod, ServerLevel real) implements World {
     @Override
     public List<Player> players() {
         List<Player> all = new ArrayList<>();
-        for (var player : real.players()) all.add(new Person(mod, player));
+        for (var player : real.players()) if (Events.here(player)) all.add(new Person(mod, player));
         return all;
     }
 
@@ -90,7 +98,7 @@ record Land(LoadedMod mod, ServerLevel real) implements World {
     public List<Mob> mobs(Place near, double distance) {
         Live.spot(near);
         List<Mob> all = mobs();
-        all.removeIf(mob -> ((Beast) mob).real.distanceToSqr(near.x(), near.y(), near.z()) > distance * distance);
+        all.removeIf(mob -> ((Beast) mob).real().distanceToSqr(near.x(), near.y(), near.z()) > distance * distance);
         return all;
     }
 

@@ -9,7 +9,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 
 final class Live {
-    private static MinecraftServer server;
+    private static volatile MinecraftServer server;
+    static volatile boolean shared;
 
     static final class Clock implements Task {
         private final Runnable run;
@@ -36,31 +37,42 @@ final class Live {
 
     static void open(MinecraftServer opened) {
         server = opened;
+        shared = false;
     }
 
     static void close() {
         server = null;
+        shared = false;
         Events.close();
         for (LoadedMod mod : Mods.all) mod.clocks.removeIf(clock -> clock.untilClosed);
     }
 
-    static MinecraftServer server() {
-        if (server == null) throw new IllegalStateException("that only works while a world is open");
+    static MinecraftServer current() {
         return server;
+    }
+
+    static MinecraftServer server() {
+        MinecraftServer now = server;
+        if (now == null) throw new IllegalStateException("that only works while a world is open");
+        return now;
     }
 
     static void tick() {
         for (LoadedMod mod : Mods.all) {
             if (mod.off) continue;
             for (Runnable run : mod.ticks) mod.run("in onTick", run);
-            for (Clock clock : mod.clocks) {
-                if (!clock.done && --clock.left <= 0) {
-                    clock.left = clock.ticks;
-                    if (!clock.again) clock.done = true;
-                    mod.run("in a timer", clock.run);
-                }
-                if (clock.done) mod.clocks.remove(clock);
+            clocks(mod);
+        }
+    }
+
+    static void clocks(LoadedMod mod) {
+        for (Clock clock : mod.clocks) {
+            if (!clock.done && --clock.left <= 0) {
+                clock.left = clock.ticks;
+                if (!clock.again) clock.done = true;
+                mod.run("in a timer", clock.run);
             }
+            if (clock.done) mod.clocks.remove(clock);
         }
     }
 

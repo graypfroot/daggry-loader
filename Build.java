@@ -34,6 +34,8 @@ class Build {
         jar(out.resolve("daggry-api.jar"), plain, apiOut);
         Manifest agent = new Manifest(plain);
         agent.getMainAttributes().putValue("Premain-Class", "daggry.loader.Agent");
+        agent.getMainAttributes().putValue("Launcher-Agent-Class", "daggry.loader.Agent");
+        agent.getMainAttributes().put(Attributes.Name.MAIN_CLASS, "daggry.loader.Start");
         jar(out.resolve("daggry-loader.jar"), agent, apiOut, loaderOut);
         System.out.println("daggry-loader.jar, " + Files.size(out.resolve("daggry-loader.jar")) / 1024 + " KB");
         installer(here.resolve("installer"), out);

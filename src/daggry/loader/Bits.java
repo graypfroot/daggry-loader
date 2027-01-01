@@ -2,18 +2,34 @@ package daggry.loader;
 
 import daggry.api.Place;
 
+import com.mojang.authlib.GameProfile;
+
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
+import net.minecraft.world.entity.ai.goal.GoalSelector;
+import net.minecraft.world.item.BoatItem;
+import net.minecraft.world.item.BottleItem;
+import net.minecraft.world.item.BucketItem;
+import net.minecraft.world.item.PlaceOnFluidBlockItem;
+import net.minecraft.world.item.SpawnEggItem;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.Registry;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.SimpleParticleType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.Connection;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.Permissions;
+import net.minecraft.server.players.NameAndId;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.util.Prediction;
 import net.minecraft.world.clock.WorldClocks;
@@ -33,15 +49,21 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.EnumSet;
 import java.lang.reflect.Field;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 final class Bits {
-    private static final Field LAST_HURT = lastHurt();
+    private static final Field LAST_HURT = open(LivingEntity.class, "lastHurt");
+    private static final Field BY_ID = open(MappedRegistry.class, "byId");
+    private static final Field GOALS = open(Mob.class, "goalSelector");
+    private static final Field TO_ID = open(MappedRegistry.class, "toId");
 
-    private static Field lastHurt() {
+    private static Field open(Class<?> owner, String name) {
         try {
-            Field field = LivingEntity.class.getDeclaredField("lastHurt");
+            Field field = owner.getDeclaredField(name);
             field.setAccessible(true);
             return field;
         } catch (NoSuchFieldException error) {
@@ -77,8 +99,41 @@ final class Bits {
         throw new IllegalArgumentException("the particle " + id + " needs extra settings, pick another one");
     }
 
+    static boolean exists(String kind, String id) {
+        var key = key(id);
+        return key != null && (kind.equals("block") ? BuiltInRegistries.BLOCK.containsKey(key) : BuiltInRegistries.ITEM.containsKey(key));
+    }
+
+    static boolean op(ServerPlayer player) {
+        return player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
+    }
+
+    static boolean host(ServerPlayer player) {
+        MinecraftServer server = Live.current();
+        return server != null && server.isSingleplayerOwner(player.nameAndId());
+    }
+
     static String id(ItemStack stack) {
         return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+    }
+
+    @SuppressWarnings("unchecked")
+    static <T> void number(Registry<T> all, T value, Holder.Reference<T> holder, int id) {
+        try {
+            ((List<Object>) BY_ID.get(all)).set(id, holder);
+            ((Map<Object, Integer>) TO_ID.get(all)).put(value, id);
+        } catch (IllegalAccessException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    static boolean refused(Connection connection, GameProfile profile) {
+        MinecraftServer server = Live.current();
+        return server != null && server.getPlayerList().canPlayerLogin(connection.getRemoteAddress(), new NameAndId(profile)) != null;
+    }
+
+    static String id(Item item) {
+        return BuiltInRegistries.ITEM.getKey(item).toString();
     }
 
     static String id(Block block) {
@@ -178,5 +233,63 @@ final class Bits {
 
     static void drop(ServerPlayer player, ItemStack stack) {
         player.drop(stack, false, Prediction.SERVER_ONLY);
+    }
+
+    private static final Field ENTRIES = entries();
+
+    private static Field entries() {
+        for (Field field : ClientboundPlayerInfoUpdatePacket.class.getDeclaredFields()) {
+            if (field.getType() != List.class) continue;
+            field.setAccessible(true);
+            return field;
+        }
+        throw new IllegalStateException("couldn't find the player list");
+    }
+
+    static Packet<?> listed(ServerPlayer player, boolean listed) {
+        var packet = new ClientboundPlayerInfoUpdatePacket(EnumSet.of(ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LISTED), List.of(player));
+        if (listed) return packet;
+        var e = packet.entries().get(0);
+        try {
+            ENTRIES.set(packet, List.of(new ClientboundPlayerInfoUpdatePacket.Entry(e.profileId(), e.profile(), false, e.latency(), e.gameMode(), e.displayName(), e.showHat(), e.listOrder(), e.chatSession())));
+        } catch (IllegalAccessException error) {
+            throw new IllegalStateException(error);
+        }
+        return packet;
+    }
+
+    static int latency(ServerPlayer player) {
+        return player.connection.latency();
+    }
+
+    static boolean reaches(ServerPlayer player, AABB box) {
+        return player.isWithinEntityInteractionRange(box, 3);
+    }
+
+    static double reach(ServerPlayer player) {
+        return player.entityInteractionRange();
+    }
+
+    static GoalSelector goals(Mob mob) {
+        try {
+            return (GoalSelector) GOALS.get(mob);
+        } catch (IllegalAccessException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    static void notFlying(ServerPlayer player) {
+        player.connection.resetFlyingTicks();
+    }
+
+    static double blockReach(ServerPlayer player) {
+        return player.blockInteractionRange();
+    }
+
+    static ClipContext.Fluid aims(ItemStack stack) {
+        Item item = stack.getItem();
+        if (item instanceof BucketItem bucket) return bucket.getFluidContext();
+        if (item instanceof BoatItem) return ClipContext.Fluid.ANY;
+        return item instanceof BottleItem || item instanceof SpawnEggItem || item instanceof PlaceOnFluidBlockItem ? ClipContext.Fluid.SOURCE_ONLY : null;
     }
 }

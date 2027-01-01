@@ -11,6 +11,7 @@ final class ModKey implements Key {
     final String key;
     volatile Consumer<KeyUse> run;
     String name;
+    volatile boolean cheats;
 
     ModKey(LoadedMod mod, String path, String key, Consumer<KeyUse> run) {
         this.mod = mod;
@@ -28,6 +29,13 @@ final class ModKey implements Key {
     public Key name(String name) {
         mod.onlyWhileLoading("name the " + path + " key");
         this.name = name;
+        return this;
+    }
+
+    @Override
+    public Key cheats() {
+        mod.onlyWhileLoading("change the " + path + " key");
+        cheats = true;
         return this;
     }
 }

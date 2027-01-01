@@ -1,15 +1,6 @@
 package daggry.loader;
 
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.BackupConfirmScreen;
-import net.minecraft.client.gui.screens.worldselection.EditWorldScreen;
-import net.minecraft.client.gui.screens.worldselection.WorldOpenFlows;
-import net.minecraft.network.chat.Component;
-import net.minecraft.world.level.storage.LevelResource;
-import net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess;
-
 import java.io.IOException;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -21,15 +12,13 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 final class Worlds {
-    static final LevelResource LIST = new LevelResource("daggry.txt");
     private static final int SHOWN = 3;
-    private static LevelStorageAccess allowed;
 
     private static Set<String> made() {
         Set<String> made = new TreeSet<>();
         for (LoadedMod mod : Mods.all) {
-            for (ModBlock block : mod.blocks) made.add("block " + block.id());
-            for (ModItem item : mod.items) made.add("item " + item.id());
+            for (ModBlock block : mod.blocks) if (Bits.exists("block", block.id())) made.add("block " + block.id());
+            for (ModItem item : mod.items) if (Bits.exists("item", item.id())) made.add("item " + item.id());
         }
         return made;
     }
@@ -49,42 +38,7 @@ final class Worlds {
         }
     }
 
-    static boolean hold(WorldOpenFlows opener, LevelStorageAccess world, Runnable back) {
-        if (allowed == world) {
-            allowed = null;
-            return false;
-        }
-        Map<String, int[]> missing = missing(world.getLevelPath(LIST));
-        if (missing.isEmpty()) return false;
-        Log.bad("world \"" + world.getLevelId() + "\" uses mods that are missing: " + String.join(", ", missing.keySet()), null);
-        Minecraft game = Minecraft.getInstance();
-        Runnable cancel = () -> {
-            world.safeClose();
-            back.run();
-        };
-        game.gui.setScreen(new BackupConfirmScreen(cancel, (backup, erase) ->
-            EditWorldScreen.conditionallyMakeBackupAndShowToast(backup, world).thenAcceptAsync(saved -> {
-                if (backup && !saved) cancel.run();
-                else open(opener, world, back, cancel);
-            }, game),
-            Component.literal("Some mods this world uses are missing"), Component.literal(text(missing)), false));
-        return true;
-    }
-
-    private static void open(WorldOpenFlows opener, LevelStorageAccess world, Runnable back, Runnable cancel) {
-        try {
-            Method load = WorldOpenFlows.class.getDeclaredMethod("openWorldLoadLevelData", LevelStorageAccess.class, Runnable.class);
-            load.setAccessible(true);
-            allowed = world;
-            load.invoke(opener, world, back);
-        } catch (ReflectiveOperationException error) {
-            allowed = null;
-            Log.bad("couldn't open the world", error);
-            cancel.run();
-        }
-    }
-
-    private static Map<String, int[]> missing(Path list) {
+    static Map<String, int[]> missing(Path list) {
         Map<String, int[]> missing = new TreeMap<>();
         if (!Files.isRegularFile(list)) return missing;
         try {
@@ -101,11 +55,15 @@ final class Worlds {
         return missing;
     }
 
-    private static String text(Map<String, int[]> missing) {
+    static String text(Map<String, int[]> missing) {
+        return text(missing, SHOWN) + "\nIf you open it, their blocks turn into air and their items are deleted.";
+    }
+
+    private static String text(Map<String, int[]> missing, int most) {
         StringBuilder text = new StringBuilder();
         int left = missing.size();
         for (var mod : missing.entrySet()) {
-            if (missing.size() - left == SHOWN) {
+            if (missing.size() - left == most) {
                 text.append("and ").append(left).append(" more\n");
                 break;
             }
@@ -117,10 +75,22 @@ final class Worlds {
             String why = Mods.failed.get(mod.getKey());
             if (why != null) text.append(why).append('\n');
         }
-        return text.append("\nIf you open it, their blocks turn into air and their items are deleted.").toString();
+        return text.toString();
     }
 
     private static void count(List<String> to, int count, String what) {
         if (count > 0) to.add(count + " " + what + (count == 1 ? "" : "s"));
+    }
+
+    static boolean refuse(Path list) {
+        Map<String, int[]> missing = missing(list);
+        if (missing.isEmpty() && (!Files.exists(list) || Files.isReadable(list))) return false;
+        StringBuilder text = new StringBuilder("the server didn't start, because this world uses mods that are missing now:\n");
+        for (String line : text(missing, Integer.MAX_VALUE).split("\n")) text.append("  ").append(line).append('\n');
+        text.append("put the mods back, or fix their errors, and start again.\n");
+        text.append("to start without them, copy the world folder first and then delete ").append(list).append(".\n");
+        text.append("their blocks turn into air and their items are deleted, and that can't be undone.");
+        Log.bad(text.toString(), null);
+        return true;
     }
 }

@@ -75,7 +75,7 @@ final class Items {
         @Override
         public InteractionResult use(Level level, net.minecraft.world.entity.player.Player player, InteractionHand hand) {
             ModItem item = this.item;
-            if (item.use.isEmpty() || item.mod.off) return super.use(level, player, hand);
+            if (item.use.isEmpty() || item.mod.off(level)) return super.use(level, player, hand);
             if (!level.isClientSide()) {
                 ItemUse event = new Use(new Person(item.mod, player), player.getItemInHand(hand), player);
                 for (var run : item.use) item.mod.run("when " + item.id() + " was used", () -> run.accept(event));

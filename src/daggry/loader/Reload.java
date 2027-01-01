@@ -1,14 +1,13 @@
 package daggry.loader;
 
-import net.minecraft.ChatFormatting;
-import net.minecraft.client.Minecraft;
-import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -19,23 +18,46 @@ import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 final class Reload {
+    enum When { NOW, ASK, LATER }
+
     private static final int EVERY = 400;
-    static volatile boolean on;
+    private static boolean watching;
+    private static volatile boolean asked;
+    private static volatile Map<Path, String> known = Map.of();
     private static String pictures;
     private static String data;
 
-    static void watch() {
-        on = true;
+    static synchronized void watch() {
+        if (watching) return;
+        watching = true;
         pictures = pictures();
         data = data();
-        Map<Path, String> first = Mods.seen;
-        Thread thread = new Thread(() -> watch(first), "daggry reload");
+        known = Mods.seen;
+        Thread thread = new Thread(Reload::run, "daggry reload");
         thread.setDaemon(true);
         thread.setPriority(Thread.MIN_PRIORITY);
         thread.start();
+    }
+
+    static Collection<Path> ask() {
+        try {
+            Set<Path> changed = changed(known, look());
+            if (!changed.isEmpty()) asked = true;
+            return changed;
+        } catch (IOException error) {
+            Log.bad("couldn't read " + Mods.dir, error);
+            return List.of();
+        }
+    }
+
+    private static Set<Path> changed(Map<Path, String> before, Map<Path, String> now) {
+        Set<Path> changed = new TreeSet<>();
+        for (Path file : both(before, now)) if (!Objects.equals(before.get(file), now.get(file))) changed.add(file);
+        return changed;
     }
 
     static Map<Path, String> look() throws IOException {
@@ -43,6 +65,7 @@ final class Reload {
         if (!Files.isDirectory(Mods.dir)) return found;
         try (Stream<Path> files = Files.walk(Mods.dir)) {
             for (Path file : files.toList()) {
+                if (!file.toString().endsWith(Mods.dir.equals(file.getParent()) ? ".java" : ".png")) continue;
                 String stamp = stamp(file);
                 if (stamp != null) found.put(file, stamp);
             }
@@ -61,20 +84,28 @@ final class Reload {
         }
     }
 
-    private static void watch(Map<Path, String> known) {
-        Map<Path, String> last = known;
+    private static void run() {
+        Map<Path, String> last = known, told = known;
         if (!known.isEmpty()) Mods.tidy();
         while (true) {
             try {
                 Thread.sleep(EVERY);
                 Map<Path, String> now = look();
-                if (now.equals(last) && !now.equals(known)) {
-                    Set<Path> changed = new TreeSet<>();
-                    for (Path file : both(known, now)) if (!Objects.equals(known.get(file), now.get(file))) changed.add(file);
-                    known = now;
-                    change(changed);
-                }
+                boolean settled = now.equals(last);
                 last = now;
+                if (!settled || now.equals(known)) continue;
+                When when = Side.now.when();
+                if (when == When.NOW || asked && when == When.ASK) {
+                    Set<Path> changed = changed(known, now);
+                    asked = false;
+                    known = now;
+                    told = now;
+                    change(changed);
+                } else if (!now.equals(told)) {
+                    String files = changed(told, now).stream().map(file -> file.getFileName().toString()).collect(Collectors.joining(", "));
+                    told = now;
+                    tell(files + " changed, " + (when == When.ASK ? "/daggry reload loads it" : "it loads when you leave this server"), false);
+                }
             } catch (InterruptedException stop) {
                 return;
             } catch (IOException busy) {
@@ -104,12 +135,11 @@ final class Reload {
                 tell(Mods.problem(file, error), true);
             }
         }
-        Minecraft game = Minecraft.getInstance();
-        var server = game.getSingleplayerServer();
-        Executor on = server != null && server.isRunning() ? server : game;
+        MinecraftServer server = Live.current();
+        Executor on = server != null && server.isRunning() ? server : Side.now.main();
         CompletableFuture.runAsync(() -> {
             for (Path file : sources) swap(file, compiled.get(file));
-        }, on).thenComposeAsync(done -> refresh(game), game).get(60, TimeUnit.SECONDS);
+        }, on).thenComposeAsync(done -> refresh(), Side.now.main()).get(60, TimeUnit.SECONDS);
     }
 
     private static void swap(Path file, Path classes) {
@@ -128,10 +158,11 @@ final class Reload {
         for (LoadedMod mod : fresh) kept.add(mod.id);
         for (LoadedMod old : Mods.all) {
             if (!file.equals(old.file) || kept.contains(old.id)) continue;
-            LoadedMod empty = new LoadedMod(old.id, null, Mods.dir);
+            LoadedMod empty = new LoadedMod(old.id, null, Mods.dir, false);
             empty.takeOver(old);
             empty.loaded = true;
-            old.off = true;
+            old.stop();
+            Track.unhide(old);
             if (empty.items.isEmpty() && empty.blocks.isEmpty() && empty.keys.isEmpty()) Mods.all.remove(old);
             else Mods.all.set(Mods.all.indexOf(old), empty);
             tell(old.id + " removed", false);
@@ -143,25 +174,28 @@ final class Reload {
                 Mods.all.add(mod);
             } else {
                 Mods.all.set(Mods.all.indexOf(old), mod);
-                old.off = true;
+                old.stop();
+                Track.unhide(old);
             }
             Mods.failed.remove(mod.id);
             if (!later.isEmpty()) Mods.failed.put(mod.id, "restart the game to load everything in " + file.getFileName());
             tell(mod.id + (old == null || old.file == null ? " loaded" : " reloaded") + (later.isEmpty() ? "" : ", restart the game for: " + String.join(", ", later)), false);
             for (Runnable run : mod.start) mod.run("while it was reloading", run);
+            if (Live.current() != null) for (Runnable run : mod.open) mod.run("while it was reloading", run);
         }
+        Packets.refresh();
     }
 
-    private static CompletableFuture<Void> refresh(Minecraft game) {
+    private static CompletableFuture<Void> refresh() {
         List<CompletableFuture<?>> waiting = new ArrayList<>();
         String newData = data(), newPictures = pictures();
-        var server = game.getSingleplayerServer();
+        MinecraftServer server = Live.current();
         if (!newData.equals(data) && server != null) {
             waiting.add(CompletableFuture.supplyAsync(() -> server.reloadResources(server.getPackRepository().getSelectedIds()), server)
                 .thenCompose(reload -> reload)
                 .thenRunAsync(() -> server.getPlayerList().getPlayers().forEach(server.getCommands()::sendCommands), server));
         }
-        if (!newPictures.equals(pictures)) waiting.add(game.reloadResourcePacks());
+        if (!newPictures.equals(pictures)) waiting.add(Side.now.pictures());
         data = newData;
         pictures = newPictures;
         return CompletableFuture.allOf(waiting.toArray(CompletableFuture[]::new));
@@ -196,16 +230,6 @@ final class Reload {
     private static void tell(String text, boolean bad) {
         if (bad) Log.bad(text, null);
         else Log.say(text);
-        show(text, bad);
-    }
-
-    static void show(String text, boolean bad) {
-        if (!on) return;
-        Minecraft game = Minecraft.getInstance();
-        game.execute(() -> {
-            if (game.player == null) return;
-            var line = Component.literal(text.replace("\r", ""));
-            game.player.sendSystemMessage(bad ? line.withStyle(ChatFormatting.RED) : line);
-        });
+        Side.now.show(text, bad);
     }
 }

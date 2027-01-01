@@ -9,15 +9,20 @@ loads minecraft mods made with [daggry-api](https://github.com/graypfroot/daggry
 - a broken mod gets turned off and named, the rest keeps going
 - if minecraft crashes you go back to the menu instead of the desktop
 - warns you before opening a world with missing mods
-- about 150 KB, no dependencies
+- runs on servers too. players only need it for mods with items or blocks
+- about 270 KB, no dependencies
 
-java edition 26.4.1 and singleplayer only for now.
+java edition 26.4.1 for now.
 
 ## install
 
 on windows, get [daggry-installer.exe](https://github.com/graypfroot/daggry-loader/releases/latest), close the minecraft launcher and press install. then pick daggry in the launcher. mods go in `.minecraft/daggry/mods`.
 
 windows might warn you about it because it isn't signed. if you'd rather not run it, or you're on mac or linux, [do it by hand](https://github.com/graypfroot/daggry-api/blob/main/docs/getting-started.md#install-it-by-hand).
+
+## on a server
+
+put `daggry-loader.jar` next to `server.jar` and your mods in `mods`, then run `java -jar daggry-loader.jar nogui`. needs a java 25 jdk. [more here](https://github.com/graypfroot/daggry-api/blob/main/docs/multiplayer.md).
 
 ## build
 

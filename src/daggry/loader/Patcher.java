@@ -11,6 +11,7 @@ import java.lang.classfile.TypeKind;
 import java.lang.classfile.instruction.FieldInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.classfile.instruction.ReturnInstruction;
+import java.lang.classfile.instruction.TypeCheckInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.ConstantDescs;
 import java.lang.constant.MethodTypeDesc;
@@ -25,6 +26,7 @@ import java.util.stream.Collectors;
 
 final class Patcher implements ClassFileTransformer {
     private static final ClassDesc HOOKS = ClassDesc.of("daggry.loader.Hooks");
+    private static final ClassDesc CLIENT = ClassDesc.of("daggry.loader.ClientHooks");
 
     private record Patch(String owner, String method, String desc, Function<AtomicBoolean, CodeTransform> code) {}
 
@@ -48,8 +50,9 @@ final class Patcher implements ClassFileTransformer {
         tell("net/minecraft/server/players/PlayerList", "remove", "(Lnet/minecraft/server/level/ServerPlayer;)V", "net/minecraft/server/players/PlayerList", "left"),
         tellReturn("net/minecraft/server/players/PlayerList", "respawn",
             "(Lnet/minecraft/server/level/ServerPlayer;ZLnet/minecraft/world/entity/Entity$RemovalReason;)Lnet/minecraft/server/level/ServerPlayer;", "respawned"),
-        stopIf("net/minecraft/server/network/ServerGamePacketListenerImpl", "broadcastChatMessage", "(Lnet/minecraft/network/chat/PlayerChatMessage;)V", "said"),
-        atStart("net/minecraft/server/MinecraftServer", "tickServer", "(Ljava/util/function/BooleanSupplier;)V", "tick"),
+        swapCall("net/minecraft/server/network/ServerGamePacketListenerImpl", "broadcastChatMessage", "(Lnet/minecraft/network/chat/PlayerChatMessage;)V",
+            "net/minecraft/server/players/PlayerList", "broadcastChatMessage", "said"),
+        atStart("net/minecraft/server/MinecraftServer", "tickChildren", "(Ljava/util/function/BooleanSupplier;)V", "tick"),
         swapCall("net/minecraft/world/level/block/Blocks", "<clinit>", "()V",
             "net/minecraft/world/level/block/state/SolidDebugger", "runAndDump", "blocks"),
         atEnd("net/minecraft/world/item/Items", "<clinit>", "()V", "items", null),
@@ -64,14 +67,102 @@ final class Patcher implements ClassFileTransformer {
             "(Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Ljava/lang/Runnable;)V", "openWorld"),
         atEnd("net/minecraft/server/MinecraftServer", "loadLevel", "()V", "worldLoaded", "net/minecraft/server/MinecraftServer"),
         atStart("net/minecraft/server/MinecraftServer", "saveAllChunks", "(ZZZ)Z", "worldSaving"),
+        tell("net/minecraft/server/MinecraftServer", "stopServer", "()V", "net/minecraft/server/MinecraftServer", "stopping"),
         atEnd("net/minecraft/server/MinecraftServer", "stopServer", "()V", "worldClosed", null),
+        withUs("net/minecraft/bundler/Main", "run", "([Ljava/lang/String;)V"),
+        stopIfWith("net/minecraft/server/network/ServerLoginPacketListenerImpl", "verifyLoginAndFinishConnectionSetup", "(Lcom/mojang/authlib/GameProfile;)V", "hold"),
+        stopIfWith("net/minecraft/server/network/ServerLoginPacketListenerImpl", "handleCustomQueryPacket", "(Lnet/minecraft/network/protocol/login/ServerboundCustomQueryAnswerPacket;)V", "answered"),
+        stopIfWith("net/minecraft/client/multiplayer/ClientHandshakePacketListenerImpl", "handleCustomQuery", "(Lnet/minecraft/network/protocol/login/ClientboundCustomQueryPacket;)V", "asked"),
+        readIf("net/minecraft/network/protocol/login/ClientboundCustomQueryPacket", "readPayload",
+            "(Lnet/minecraft/resources/Identifier;Lnet/minecraft/network/FriendlyByteBuf;)Lnet/minecraft/network/protocol/login/custom/CustomQueryPayload;", "readAsk"),
+        readIf("net/minecraft/network/protocol/login/ServerboundCustomQueryAnswerPacket", "readPayload",
+            "(ILnet/minecraft/network/FriendlyByteBuf;)Lnet/minecraft/network/protocol/login/custom/CustomQueryAnswerPayload;", "readAnswer"),
+        stopIf("net/minecraft/server/network/ServerGamePacketListenerImpl", "handleCustomPayload", "(Lnet/minecraft/network/protocol/common/ServerboundCustomPayloadPacket;)V", "arrived"),
+        atStart("net/minecraft/client/Minecraft", "tick", "()V", "tick"),
+        atEnd("net/minecraft/server/level/ServerLevel", "tick", "(Ljava/util/function/BooleanSupplier;)V", "levelTicked", "net/minecraft/server/level/ServerLevel"),
+        stopIf("net/minecraft/server/network/ServerCommonPacketListenerImpl", "handlePong", "(Lnet/minecraft/network/protocol/common/ServerboundPongPacket;)V", "pong"),
+        hide("net/minecraft/world/entity/Entity"),
+        hide("net/minecraft/server/level/ServerPlayer"),
+        first("net/minecraft/world/waypoints/WaypointTransmitter", "doesSourceIgnoreReceiver", "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/server/level/ServerPlayer;)Z",
+            code -> code.aload(0).aload(1).invokestatic(HOOKS, "offTheMap", MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/server/level/ServerPlayer;)Z")).ifThen(yes -> yes.iconst_1().ireturn())),
+        stopIf("net/minecraft/server/players/PlayerList", "broadcast",
+            "(Lnet/minecraft/world/entity/player/Player;DDDDLnet/minecraft/resources/ResourceKey;Lnet/minecraft/network/protocol/Packet;)V", "quiet"),
+        reach("handleAttack", "(Lnet/minecraft/network/protocol/game/ServerboundAttackPacket;)V"),
+        reach("handleInteract", "(Lnet/minecraft/network/protocol/game/ServerboundInteractPacket;)V"),
+        stopIf("net/minecraft/client/multiplayer/ClientCommonPacketListenerImpl", "handleCustomPayload", "(Lnet/minecraft/network/protocol/common/ClientboundCustomPayloadPacket;)V", "arrived"),
+        first("net/minecraft/network/Connection", "genericsFtw", "(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;)V",
+            code -> code.aload(0).aload(1).invokestatic(HOOKS, "packetIn", MethodTypeDesc.ofDescriptor("(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;)V"))),
+        swapCall("net/minecraft/network/PacketProcessor$ListenerAndPacket", "handle", "()V", "net/minecraft/network/protocol/Packet", "handle", "packetNow"),
+        stopIf("net/minecraft/server/network/ServerCommonPacketListenerImpl", "send", "(Lnet/minecraft/network/protocol/Packet;Lio/netty/channel/ChannelFutureListener;)V", "packetOut"),
+        first("net/minecraft/server/Main", "main", "([Ljava/lang/String;)V", code -> code.aload(0).invokestatic(HOOKS, "serverStart", MethodTypeDesc.ofDescriptor("([Ljava/lang/String;)V"))),
+        look("net/minecraft/server/Main", "main", "([Ljava/lang/String;)V", "validateAndCreateAccess", "worldCheck"),
         atEnd("net/minecraft/commands/Commands", "registerVanillaCommands",
             "(Lcom/mojang/brigadier/CommandDispatcher;Lnet/minecraft/commands/Commands$CommandSelection;Lnet/minecraft/commands/CommandBuildContext;)V",
             "commands", "com/mojang/brigadier/CommandDispatcher")
     ).stream().collect(Collectors.groupingBy(Patch::owner));
 
+    private static ClassDesc hooks(String owner) {
+        return owner.startsWith("net/minecraft/client/") ? CLIENT : HOOKS;
+    }
+
+    private static Patch hide(String owner) {
+        return first(owner, "broadcastToPlayer", "(Lnet/minecraft/server/level/ServerPlayer;)Z",
+            code -> code.aload(0).aload(1).invokestatic(HOOKS, "unseen", MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/server/level/ServerPlayer;)Z")).ifThen(yes -> yes.iconst_0().ireturn()));
+    }
+
+    private static Patch reach(String method, String desc) {
+        String owner = "net/minecraft/server/network/ServerGamePacketListenerImpl";
+        return new Patch(owner, method, desc, hit -> (code, element) -> {
+            if (element instanceof InvokeInstruction i && i.name().equalsString("getBoundingBox")) {
+                code.aload(0).invokestatic(HOOKS, "reach", MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/Entity;L" + owner + ";)Lnet/minecraft/world/phys/AABB;"));
+                hit.set(true);
+            } else {
+                code.with(element);
+            }
+        });
+    }
+
+    private static Patch withUs(String owner, String method, String desc) {
+        return new Patch(owner, method, desc, hit -> (code, element) -> {
+            code.with(element);
+            if (element instanceof TypeCheckInstruction check && check.opcode() == Opcode.CHECKCAST && check.type().asInternalName().equals("[Ljava/net/URL;")) {
+                code.invokestatic(ClassDesc.of("daggry.loader.Agent"), "withUs", MethodTypeDesc.ofDescriptor("([Ljava/net/URL;)[Ljava/net/URL;"));
+                hit.set(true);
+            }
+        });
+    }
+
+    private static Patch stopIfWith(String owner, String method, String desc, String hook) {
+        MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
+        ClassDesc connection = ClassDesc.of("net.minecraft.network.Connection");
+        return first(owner, method, desc, code -> {
+            code.aload(0).aload(0).getfield(ClassDesc.ofInternalName(owner), "connection", connection);
+            for (int i = 0; i < type.parameterCount(); i++) code.loadLocal(TypeKind.from(type.parameterType(i)), code.parameterSlot(i));
+            code.invokestatic(hooks(owner), hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner), connection).changeReturnType(ConstantDescs.CD_boolean))
+                .ifThen(CodeBuilder::return_);
+        });
+    }
+
+    private static Patch readIf(String owner, String method, String desc, String hook) {
+        MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
+        return first(owner, method, desc, code -> {
+            for (int i = 0; i < type.parameterCount(); i++) code.loadLocal(TypeKind.from(type.parameterType(i)), code.parameterSlot(i));
+            code.invokestatic(HOOKS, hook, type).dup().ifThen(Opcode.IFNONNULL, CodeBuilder::areturn).pop();
+        });
+    }
+
+    private static Patch look(String owner, String method, String desc, String call, String hook) {
+        return new Patch(owner, method, desc, hit -> (code, element) -> {
+            code.with(element);
+            if (element instanceof InvokeInstruction i && i.name().equalsString(call)) {
+                code.dup().invokestatic(HOOKS, hook, MethodTypeDesc.of(ConstantDescs.CD_void, i.typeSymbol().returnType()));
+                hit.set(true);
+            }
+        });
+    }
+
     private static Patch atStart(String owner, String method, String desc, String hook) {
-        return first(owner, method, desc, code -> code.invokestatic(HOOKS, hook, MethodTypeDesc.ofDescriptor("()V")));
+        return first(owner, method, desc, code -> code.invokestatic(hooks(owner), hook, MethodTypeDesc.ofDescriptor("()V")));
     }
 
     private static Patch stopIf(String owner, String method, String desc, String hook) {
@@ -79,7 +170,7 @@ final class Patcher implements ClassFileTransformer {
         return first(owner, method, desc, code -> {
             code.aload(0);
             for (int i = 0; i < type.parameterCount(); i++) code.loadLocal(TypeKind.from(type.parameterType(i)), code.parameterSlot(i));
-            code.invokestatic(HOOKS, hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)).changeReturnType(ConstantDescs.CD_boolean))
+            code.invokestatic(hooks(owner), hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)).changeReturnType(ConstantDescs.CD_boolean))
                 .ifThen(CodeBuilder::return_);
         });
     }
@@ -93,14 +184,14 @@ final class Patcher implements ClassFileTransformer {
     private static Patch tell(String owner, String method, String desc, String as, String hook) {
         MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
         return first(owner, method, desc, code -> everything(code, type)
-            .invokestatic(HOOKS, hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(as)).changeReturnType(ConstantDescs.CD_void)));
+            .invokestatic(hooks(owner), hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(as)).changeReturnType(ConstantDescs.CD_void)));
     }
 
     private static Patch tellAfter(String owner, String method, String desc, String hook) {
         MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
         return new Patch(owner, method, desc, hit -> (code, element) -> {
             if (element instanceof ReturnInstruction) {
-                everything(code, type).invokestatic(HOOKS, hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)));
+                everything(code, type).invokestatic(hooks(owner), hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)));
                 hit.set(true);
             }
             code.with(element);
@@ -111,7 +202,7 @@ final class Patcher implements ClassFileTransformer {
         MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
         return new Patch(owner, method, desc, hit -> (code, element) -> {
             if (element instanceof ReturnInstruction) {
-                code.dup().iload(code.parameterSlot(1)).invokestatic(HOOKS, hook, MethodTypeDesc.of(ConstantDescs.CD_void, type.returnType(), type.parameterType(1)));
+                code.dup().iload(code.parameterSlot(1)).invokestatic(hooks(owner), hook, MethodTypeDesc.of(ConstantDescs.CD_void, type.returnType(), type.parameterType(1)));
                 hit.set(true);
             }
             code.with(element);
@@ -121,7 +212,7 @@ final class Patcher implements ClassFileTransformer {
     private static Patch answerIf(String owner, String method, String desc, String hook) {
         MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
         return first(owner, method, desc, code -> everything(code, type)
-            .invokestatic(HOOKS, hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)))
+            .invokestatic(hooks(owner), hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)))
             .dup().ifThen(Opcode.IFNONNULL, CodeBuilder::areturn).pop());
     }
 
@@ -129,7 +220,7 @@ final class Patcher implements ClassFileTransformer {
         MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
         return first(owner, method, desc, code -> {
             int slot = code.parameterSlot(type.parameterCount() - 1);
-            everything(code, type).invokestatic(HOOKS, hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)).changeReturnType(ConstantDescs.CD_float))
+            everything(code, type).invokestatic(hooks(owner), hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)).changeReturnType(ConstantDescs.CD_float))
                 .fstore(slot).fload(slot).fconst_0().fcmpg().ifThen(Opcode.IFLT, no -> no.iconst_0().ireturn());
         });
     }
@@ -137,7 +228,7 @@ final class Patcher implements ClassFileTransformer {
     private static Patch breaks(String owner, String method, String desc, String callOwner, String call, String hook) {
         return new Patch(owner, method, desc, hit -> (code, element) -> {
             if (element instanceof InvokeInstruction i && i.name().equalsString(call) && i.owner().asInternalName().equals(callOwner)) {
-                code.invokestatic(HOOKS, hook, i.typeSymbol().insertParameterTypes(0, i.owner().asSymbol()))
+                code.invokestatic(hooks(owner), hook, i.typeSymbol().insertParameterTypes(0, i.owner().asSymbol()))
                     .dup().ifThen(Opcode.IFNULL, no -> no.pop().iconst_0().ireturn());
                 hit.set(true);
             } else {
@@ -148,7 +239,7 @@ final class Patcher implements ClassFileTransformer {
 
     private static Patch swapArg(String owner, String method, String desc, String kind, int slot, String type, String hook) {
         return first(owner, method, desc, code -> code.aload(1).aload(slot)
-            .invokestatic(HOOKS, hook, MethodTypeDesc.ofDescriptor("(" + kind + type + ")" + type))
+            .invokestatic(hooks(owner), hook, MethodTypeDesc.ofDescriptor("(" + kind + type + ")" + type))
             .astore(slot));
     }
 
@@ -156,7 +247,7 @@ final class Patcher implements ClassFileTransformer {
         return new Patch(owner, method, desc, hit -> (code, element) -> {
             if (element instanceof ReturnInstruction) {
                 if (first != null) code.aload(0);
-                code.invokestatic(HOOKS, hook, MethodTypeDesc.ofDescriptor(first != null ? "(L" + first + ";)V" : "()V"));
+                code.invokestatic(hooks(owner), hook, MethodTypeDesc.ofDescriptor(first != null ? "(L" + first + ";)V" : "()V"));
                 hit.set(true);
             }
             code.with(element);
@@ -181,7 +272,7 @@ final class Patcher implements ClassFileTransformer {
     private static Patch swapStore(String owner, String method, String desc, String field, String hook) {
         return new Patch(owner, method, desc, hit -> (code, element) -> {
             if (element instanceof FieldInstruction f && f.opcode() == Opcode.PUTFIELD && f.name().equalsString(field)) {
-                code.invokestatic(HOOKS, hook, MethodTypeDesc.of(f.typeSymbol(), f.typeSymbol()));
+                code.invokestatic(hooks(owner), hook, MethodTypeDesc.of(f.typeSymbol(), f.typeSymbol()));
                 hit.set(true);
             }
             code.with(element);
@@ -192,7 +283,7 @@ final class Patcher implements ClassFileTransformer {
         return new Patch(owner, method, desc, hit -> (code, element) -> {
             if (element instanceof InvokeInstruction i && i.name().equalsString(call) && i.owner().asInternalName().equals(callOwner)) {
                 boolean still = i.opcode() == Opcode.INVOKESTATIC;
-                code.invokestatic(HOOKS, hook, still ? i.typeSymbol() : i.typeSymbol().insertParameterTypes(0, i.owner().asSymbol()));
+                code.invokestatic(hooks(owner), hook, still ? i.typeSymbol() : i.typeSymbol().insertParameterTypes(0, i.owner().asSymbol()));
                 hit.set(true);
             } else {
                 code.with(element);

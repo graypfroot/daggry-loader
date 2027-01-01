@@ -12,11 +12,15 @@ import daggry.api.MobHit;
 import daggry.api.MobKill;
 import daggry.api.Place;
 import daggry.api.Player;
+import daggry.api.PlayerClick;
 import daggry.api.PlayerDeath;
 import daggry.api.PlayerHurt;
+import daggry.api.PlayerMove;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.DamageTypeTags;
@@ -27,15 +31,22 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -43,9 +54,12 @@ import java.util.function.Function;
 public final class Events {
     private static final Set<Entity> dead = Collections.newSetFromMap(new WeakHashMap<>());
     private static boolean hurting;
-    private static ServerPlayer stopped;
-    private static int stoppedAt;
+    private static final int SAME_CLICK = 3;
+    private static final Map<UUID, Click> clicks = new HashMap<>();
+    private static final Set<UUID> here = new HashSet<>();
     private static final List<Resend> resends = new ArrayList<>();
+
+    private record Click(int tick, Object at, boolean cancelled) {}
 
     private static final class State {
         double damage;
@@ -65,17 +79,59 @@ public final class Events {
         return entity instanceof LivingEntity && !(entity instanceof net.minecraft.world.entity.player.Player) ? new Beast(mod, entity) : null;
     }
 
+    private static Player by(LoadedMod mod, ServerPlayer hurt, DamageSource from) {
+        return from.getEntity() instanceof ServerPlayer other && other != hurt ? new Person(mod, other) : null;
+    }
+
     private record PlayerEvent(Player player) implements daggry.api.PlayerEvent {}
 
-    public static void joined(ServerPlayer player) {
+    static boolean here(ServerPlayer player) {
+        return here.contains(player.getUUID());
+    }
+
+    private static void each(String when, Function<LoadedMod, List<Runnable>> of) {
+        for (LoadedMod mod : Mods.all) for (Runnable run : of.apply(mod)) mod.run(when, run);
+    }
+
+    public static void opened() {
+        Packets.refresh();
+        each("when the world opened", mod -> mod.open);
+    }
+
+    public static void joined(Connection connection, ServerPlayer player) {
+        here.add(player.getUUID());
+        if (here.size() > 1) Live.shared = true;
+        Hello.joined(connection, player);
+        Track.joined(player);
         for (LoadedMod mod : Mods.all) for (var run : mod.join) mod.run("when a player joined", () -> run.accept(new PlayerEvent(new Person(mod, player))));
     }
 
     public static void left(ServerPlayer player) {
+        if (!here.remove(player.getUUID())) return;
         for (LoadedMod mod : Mods.all) for (var run : mod.leave) mod.run("when a player left", () -> run.accept(new PlayerEvent(new Person(mod, player))));
+        clicks.remove(player.getUUID());
+        spots.remove(player.getUUID());
+        Hello.left(player);
+        Inbox.left(player);
+        Track.left(player);
+        Moves.forget(player);
+        Saves.save();
+    }
+
+    static void stopping(MinecraftServer server) {
+        if (Live.current() == null) return;
+        try {
+            for (ServerPlayer player : List.copyOf(server.getPlayerList().getPlayers())) left(player);
+            each("when the world closed", mod -> mod.close);
+        } catch (Throwable error) {
+            Log.bad("something went wrong while closing the world", error);
+        }
+        Saves.save();
     }
 
     public static void respawned(ServerPlayer player) {
+        settle(player);
+        Moves.forget(player);
         for (LoadedMod mod : Mods.all) for (var run : mod.respawn) mod.run("when a player respawned", () -> run.accept(new PlayerEvent(new Person(mod, player))));
     }
 
@@ -85,13 +141,62 @@ public final class Events {
             resends.remove(again);
             again.send();
         }
+        Live.shared = here.size() > 1;
+        Walk.addAll();
+        Track.tidy();
+        Moves.tick();
+        moves();
         Live.tick();
+    }
+
+    private static final Map<UUID, Place> spots = new HashMap<>();
+
+    static void settle(Entity moved) {
+        spots.remove(moved.getUUID());
+    }
+
+    private record Move(Player player, Place from, Place to, State state) implements PlayerMove {
+        @Override
+        public void cancel() {
+            state.cancelled = true;
+        }
+    }
+
+    private static boolean same(Place a, Place b) {
+        return a.x() == b.x() && a.y() == b.y() && a.z() == b.z() && a.world().equals(b.world());
+    }
+
+    private static void moves() {
+        if (Mods.all.stream().allMatch(mod -> mod.off || mod.listeners(PlayerMove.class).isEmpty())) {
+            spots.clear();
+            return;
+        }
+        for (ServerPlayer player : List.copyOf(Live.server().getPlayerList().getPlayers())) {
+            if (!here(player) || player.isDeadOrDying()) continue;
+            Place to = Being.place(player), from = spots.put(player.getUUID(), to);
+            if (from == null || same(from, to)) continue;
+            State state = new State();
+            fire(PlayerMove.class, "when a player moved", mod -> new Move(new Person(mod, player), from, to, state));
+            if (player.hasDisconnected() || !state.cancelled || !same(to, Being.place(player))) continue;
+            ServerLevel back = Bits.level(Live.server(), from.world());
+            if (back == null) continue;
+            Moves.forget(player);
+            Bits.notFlying(player);
+            Bits.teleport(player, back, from.x(), from.y(), from.z(), player.getYRot(), player.getXRot());
+            player.resetFallDistance();
+            spots.put(player.getUUID(), Being.place(player));
+        }
     }
 
     static void close() {
         resends.clear();
         dead.clear();
-        stopped = null;
+        clicks.clear();
+        here.clear();
+        spots.clear();
+        Track.close();
+        Moves.close();
+        Walk.close();
     }
 
     private static final class Resend {
@@ -131,13 +236,13 @@ public final class Events {
         }
     }
 
-    private record Died(Player player, Mob mob, String cause) implements PlayerDeath {}
+    private record Died(Player player, Mob mob, Player by, String cause) implements PlayerDeath {}
 
     public static void died(LivingEntity entity, DamageSource from) {
         if (entity.level().isClientSide()) return;
         String cause = from.getMsgId();
         if (entity instanceof ServerPlayer player) {
-            fire(PlayerDeath.class, "when a player died", mod -> new Died(new Person(mod, player), mob(mod, from.getEntity()), cause));
+            fire(PlayerDeath.class, "when a player died", mod -> new Died(new Person(mod, player), mob(mod, from.getEntity()), by(mod, player, from), cause));
             return;
         }
         if (entity.isRemoved() || !dead.add(entity)) return;
@@ -167,7 +272,7 @@ public final class Events {
         }
     }
 
-    private record Hurt(Player player, Mob mob, String cause, State state) implements PlayerHurt {
+    private record Hurt(Player player, Mob mob, Player by, String cause, State state) implements PlayerHurt {
         @Override
         public double damage() {
             return state.damage;
@@ -203,7 +308,7 @@ public final class Events {
         try {
             if (entity instanceof ServerPlayer player) {
                 if (player.getAbilities().invulnerable) return damage;
-                fire(PlayerHurt.class, "when a player got hurt", mod -> new Hurt(new Person(mod, player), mob(mod, from.getEntity()), from.getMsgId(), state));
+                fire(PlayerHurt.class, "when a player got hurt", mod -> new Hurt(new Person(mod, player), mob(mod, from.getEntity()), by(mod, player, from), from.getMsgId(), state));
             } else if (from.getEntity() instanceof ServerPlayer player) {
                 fire(MobHit.class, "when " + Bits.type(entity) + " was hit", mod -> new Hit(new Beast(mod, entity), new Person(mod, player), state));
             }
@@ -234,41 +339,54 @@ public final class Events {
         fire(BlockPlace.class, "when " + id + " was placed", mod -> new Placed(() -> id, new Person(mod, player), Live.place(level, at)));
     }
 
-    private record Click(Block block, Player player, Place place, State state) implements BlockClick {
+    private record BlockTouch(Block block, Player player, Place place, State state) implements BlockClick {
         @Override
         public void cancel() {
             state.cancelled = true;
         }
     }
 
+    private static Click recent(ServerPlayer player, Object at) {
+        Click click = clicks.get(player.getUUID());
+        return click != null && Live.server().getTickCount() - click.tick <= SAME_CLICK && (at == null || at.equals(click.at)) ? click : null;
+    }
+
+    private static Click remember(ServerPlayer player, Object at, State state) {
+        Click click = new Click(Live.server().getTickCount(), at, state.cancelled);
+        clicks.put(player.getUUID(), click);
+        return click;
+    }
+
+    private static Click click(ServerPlayer player, Level level, BlockPos at) {
+        String id = Bits.id(level.getBlockState(at).getBlock());
+        State state = new State();
+        fire(BlockClick.class, "when " + id + " was clicked", mod -> new BlockTouch(() -> id, new Person(mod, player), Live.place(level, at), state));
+        return remember(player, at, state);
+    }
+
     public static boolean clicked(ServerPlayer player, Level level, InteractionHand hand, BlockHitResult hit) {
-        if (hand == InteractionHand.MAIN_HAND) {
-            BlockPos at = hit.getBlockPos();
-            String id = Bits.id(level.getBlockState(at).getBlock());
-            State state = new State();
-            fire(BlockClick.class, "when " + id + " was clicked", mod -> new Click(() -> id, new Person(mod, player), Live.place(level, at), state));
-            stop(player, state);
+        BlockPos at = hit.getBlockPos().immutable();
+        Click click = hand == InteractionHand.MAIN_HAND ? null : recent(player, at);
+        if (click == null) click = click(player, level, at);
+        if (!click.cancelled) return false;
+        player.connection.send(new ClientboundBlockUpdatePacket(level, at));
+        player.connection.send(new ClientboundBlockUpdatePacket(level, at.relative(hit.getDirection())));
+        player.containerMenu.sendAllDataToRemote();
+        return true;
+    }
+
+    public static boolean used(ServerPlayer player, ItemStack stack) {
+        Click click = recent(player, null);
+        if (click == null || !click.cancelled) {
+            ClipContext.Fluid fluid = Bits.aims(stack);
+            if (fluid == null) return false;
+            Vec3 eye = player.getEyePosition(), end = eye.add(player.getLookAngle().scale(Bits.blockReach(player)));
+            BlockHitResult hit = player.level().clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, fluid, player));
+            if (hit.getType() != HitResult.Type.BLOCK || click != null && hit.getBlockPos().equals(click.at)) return false;
+            if (!click(player, player.level(), hit.getBlockPos().immutable()).cancelled) return false;
         }
-        if (!stopped(player)) return false;
-        player.connection.send(new ClientboundBlockUpdatePacket(level, hit.getBlockPos()));
-        player.connection.send(new ClientboundBlockUpdatePacket(level, hit.getBlockPos().relative(hit.getDirection())));
         player.containerMenu.sendAllDataToRemote();
         return true;
-    }
-
-    public static boolean used(ServerPlayer player) {
-        if (!stopped(player)) return false;
-        player.containerMenu.sendAllDataToRemote();
-        return true;
-    }
-
-    private static void stop(ServerPlayer player, State state) {
-        stopped = state.cancelled ? player : null;
-        stoppedAt = player.tickCount;
-    }
-
-    private static boolean stopped(ServerPlayer player) {
-        return stopped == player && player.tickCount - stoppedAt <= 1;
     }
 
     private record Touch(Mob mob, Player player, State state) implements MobClick {
@@ -278,20 +396,26 @@ public final class Events {
         }
     }
 
-    public static boolean touched(net.minecraft.world.entity.player.Player by, Entity entity, InteractionHand hand) {
-        if (!(by instanceof ServerPlayer player)) return false;
-        if (hand == InteractionHand.MAIN_HAND) {
-            State state = new State();
-            if (entity instanceof LivingEntity && !(entity instanceof ServerPlayer))
-                fire(MobClick.class, "when " + Bits.type(entity) + " was clicked", mod -> new Touch(new Beast(mod, entity), new Person(mod, player), state));
-            stop(player, state);
+    private record Meet(Player player, Player other, State state) implements PlayerClick {
+        @Override
+        public void cancel() {
+            state.cancelled = true;
         }
-        if (!stopped(player)) return false;
+    }
+
+    public static boolean touched(net.minecraft.world.entity.player.Player by, Entity entity, InteractionHand hand) {
+        if (!(by instanceof ServerPlayer player) || !(entity instanceof LivingEntity)) return false;
+        Click click = hand == InteractionHand.MAIN_HAND ? null : recent(player, entity.getUUID());
+        if (click == null) {
+            State state = new State();
+            if (entity instanceof ServerPlayer other) fire(PlayerClick.class, "when a player was clicked", mod -> new Meet(new Person(mod, player), new Person(mod, other), state));
+            else fire(MobClick.class, "when " + Bits.type(entity) + " was clicked", mod -> new Touch(new Beast(mod, entity), new Person(mod, player), state));
+            click = remember(player, entity.getUUID(), state);
+        }
+        if (!click.cancelled) return false;
         player.containerMenu.sendAllDataToRemote();
         if (entity instanceof net.minecraft.world.entity.Mob && !entity.isRemoved() && !entity.hasPassenger(player)) {
-            var chunks = ((ServerLevel) entity.level()).getChunkSource();
-            chunks.removeEntity(entity);
-            chunks.addEntity(entity);
+            Track.again(entity, player);
         }
         return true;
     }

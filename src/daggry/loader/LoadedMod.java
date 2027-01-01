@@ -4,6 +4,7 @@ import daggry.api.BlockBreak;
 import daggry.api.BlockClick;
 import daggry.api.BlockPlace;
 import daggry.api.Chat;
+import daggry.api.Client;
 import daggry.api.Command;
 import daggry.api.CommandUse;
 import daggry.api.CustomBlock;
@@ -12,25 +13,34 @@ import daggry.api.Game;
 import daggry.api.Item;
 import daggry.api.Key;
 import daggry.api.KeyUse;
+import daggry.api.Message;
 import daggry.api.MobClick;
 import daggry.api.MobDeath;
 import daggry.api.MobHit;
 import daggry.api.MobKill;
+import daggry.api.Packet;
 import daggry.api.Player;
+import daggry.api.PlayerClick;
 import daggry.api.PlayerDeath;
 import daggry.api.PlayerEvent;
 import daggry.api.PlayerHurt;
+import daggry.api.PlayerMove;
 import daggry.api.Recipe;
 import daggry.api.Task;
 import daggry.api.World;
 
+import net.minecraft.world.level.Level;
+
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
@@ -39,26 +49,36 @@ final class LoadedMod implements Game {
     final String id;
     final Path file;
     final Path files;
+    final boolean client;
+    final ModClient screen = new ModClient(this);
+    volatile LoadedMod half;
     final List<ModItem> items = new ArrayList<>();
     final List<ModBlock> blocks = new ArrayList<>();
     final List<ModKey> keys = new ArrayList<>();
     final List<ModRecipe> recipes = new ArrayList<>();
     final ModCommand.Node commands = new ModCommand.Node(null);
     final List<Runnable> start = new CopyOnWriteArrayList<>();
+    final Map<UUID, Track.Hide> hides = new ConcurrentHashMap<>();
+    final List<Runnable> open = new CopyOnWriteArrayList<>();
+    final List<Runnable> close = new CopyOnWriteArrayList<>();
     final List<Runnable> ticks = new CopyOnWriteArrayList<>();
+    final List<Letter<Message>> letters = new CopyOnWriteArrayList<>();
+    final Map<String, List<Consumer<Packet>>> packets = new ConcurrentHashMap<>();
     final List<Live.Clock> clocks = new CopyOnWriteArrayList<>();
     final List<Consumer<PlayerEvent>> join = new CopyOnWriteArrayList<>();
     final List<Consumer<PlayerEvent>> leave = new CopyOnWriteArrayList<>();
     final List<Consumer<PlayerEvent>> respawn = new CopyOnWriteArrayList<>();
     private final Map<Class<?>, List<Consumer<?>>> listeners = new ConcurrentHashMap<>();
     volatile boolean off;
+    volatile boolean stopped;
     volatile boolean loaded;
 
     final Map<String, ModCommand> used = new LinkedHashMap<>();
 
-    LoadedMod(String id, Path file, Path mods) {
+    LoadedMod(String id, Path file, Path mods, boolean client) {
         this.id = id;
         this.file = file;
+        this.client = client;
         this.files = mods.resolve(id);
     }
 
@@ -197,13 +217,68 @@ final class LoadedMod implements Game {
         });
     }
 
+    String hash() {
+        StringBuilder all = new StringBuilder();
+        for (ModItem item : items) all.append(item.path).append(new TreeMap<>(item.settings())).append(item.use.isEmpty());
+        for (ModBlock block : blocks) {
+            all.append(block.path).append(block.use.isEmpty()).append(block.tool);
+            block.settings().forEach((name, value) -> all.append(name).append(value));
+        }
+        return Integer.toHexString(all.toString().hashCode());
+    }
+
     void onlyWhileLoading(String what) {
         if (loaded) throw new IllegalStateException("can only " + what + " inside load");
+    }
+
+    private void serverOnly(String what) {
+        if (client) throw new IllegalStateException("game." + what + " only works in server code, send a message instead");
+    }
+
+    @Override
+    public Client client() {
+        screen.used = true;
+        return screen;
+    }
+
+    @Override
+    public void onReceive(String message, Consumer<Message> run) {
+        onlyWhileLoading("use onReceive");
+        Letter.add(letters, new Letter<>(message, run));
+    }
+
+    @Override
+    public void onPacket(String name, Consumer<Packet> run) {
+        onlyWhileLoading("use onPacket");
+        packets.computeIfAbsent(name.startsWith("minecraft:") ? name.substring(10) : name, n -> new CopyOnWriteArrayList<>()).add(run);
+    }
+
+    <E> String pack(List<Letter<E>> letters, String name, Object[] values, String where) {
+        Letter<E> letter = Letter.find(letters, name);
+        if (letter == null) throw new IllegalArgumentException("can't send \"" + name + "\", there's no " + where + " for it in " + id);
+        String packed = letter.pack(values);
+        if (packed == null) Log.bad(id + ": " + name + " is too long to send", null);
+        return packed;
+    }
+
+    @Override
+    public void send(String message, Object... values) {
+        for (Player player : players()) player.send(message, values);
     }
 
     @Override
     public void onStart(Runnable run) {
         start.add(run);
+    }
+
+    @Override
+    public void onOpen(Runnable run) {
+        open.add(run);
+    }
+
+    @Override
+    public void onClose(Runnable run) {
+        close.add(run);
     }
 
     @Override
@@ -239,6 +314,16 @@ final class LoadedMod implements Game {
     @Override
     public void onMobClick(Consumer<MobClick> run) {
         on(MobClick.class, run);
+    }
+
+    @Override
+    public void onPlayerClick(Consumer<PlayerClick> run) {
+        on(PlayerClick.class, run);
+    }
+
+    @Override
+    public void onPlayerMove(Consumer<PlayerMove> run) {
+        on(PlayerMove.class, run);
     }
 
     @Override
@@ -297,55 +382,135 @@ final class LoadedMod implements Game {
 
     private Task clock(double seconds, boolean again, Runnable run) {
         Live.Clock clock = new Live.Clock(seconds, again, loaded, run);
-        clocks.add(clock);
+        if (!client || loaded) clocks.add(clock);
         return clock;
     }
 
     @Override
     public World world(String name) {
+        serverOnly("world");
         return new Land(this, Live.level(name));
     }
 
     @Override
     public List<Player> players() {
+        serverOnly("players");
         List<Player> all = new ArrayList<>();
-        for (var player : Live.server().getPlayerList().getPlayers()) all.add(new Person(this, player));
+        for (var player : Live.server().getPlayerList().getPlayers()) if (Events.here(player)) all.add(new Person(this, player));
         return all;
     }
 
     @Override
+    public Player player(String nameOrUuid) {
+        serverOnly("player");
+        var all = Live.server().getPlayerList();
+        var player = nameOrUuid.length() == 36 ? all.getPlayer(uuid(nameOrUuid)) : all.getPlayerByName(nameOrUuid);
+        return player == null ? null : new Person(this, player);
+    }
+
+    @Override
     public void tell(String text) {
+        serverOnly("tell");
         for (Player player : players()) player.tell(text);
     }
 
     @Override
     public void run(String command) {
+        serverOnly("run");
         Live.command(command);
     }
 
     @Override
     public Data data() {
+        serverOnly("data");
         return Saves.of(this, "world");
+    }
+
+    private static UUID uuid(String uuid) {
+        try {
+            return UUID.fromString(uuid);
+        } catch (IllegalArgumentException error) {
+            throw new IllegalArgumentException("\"" + uuid + "\" isn't a uuid, use player.uuid()");
+        }
+    }
+
+    @Override
+    public Data data(String uuid) {
+        serverOnly("data");
+        return Saves.of(this, uuid(uuid).toString());
     }
 
     @Override
     public void log(String text) {
-        System.out.println("[" + id + "] " + text);
+        if (!client || loaded) System.out.println("[" + id + "] " + text);
     }
 
-    void run(String when, Runnable code) {
-        if (off) return;
+    boolean off(Level level) {
+        return off && (!level.isClientSide() || Live.current() != null);
+    }
+
+    private static final int MOST_LOGGED = 5;
+    private static final long WINDOW = 60_000_000_000L;
+    private static final int MOST_KINDS = 50;
+    private long since;
+    private final Map<String, Integer> lately = new HashMap<>();
+    volatile int broke;
+
+    boolean run(String when, Runnable code) {
+        return run(when, code, false);
+    }
+
+    boolean run(String when, Runnable code, boolean sent) {
+        if (off) return false;
+        boolean keep = sent || Side.now.keepsGoing();
         try {
             code.run();
+            return true;
         } catch (VirtualMachineError error) {
-            throw error;
+            if (!(error instanceof StackOverflowError)) throw error;
+            failed(when, error, keep);
         } catch (Throwable error) {
-            off = true;
-            Log.bad(id + " broke " + when + ", turned it off", error);
-            Crash.Cause cause = Crash.find(error);
-            String text = id + " broke " + when + ", turned it off" + (cause == null ? "" : "\n  " + cause.place()) + "\n  " + Crash.describe(error);
-            Errors.add(this, text);
-            Reload.show(text, true);
+            failed(when, error, keep);
         }
+        return false;
+    }
+
+    private synchronized void failed(String when, Throwable error, boolean keep) {
+        long now = System.nanoTime();
+        if (broke++ == 0 || now - since > WINDOW) {
+            since = now;
+            lately.clear();
+        }
+        if (!keep) off = true;
+        Crash.Cause cause = Crash.find(error);
+        String kind = (cause == null ? when : cause.place()) + error.getClass().getName();
+        if (keep && lately.size() >= MOST_KINDS && !lately.containsKey(kind)) return;
+        int times = lately.merge(kind, 1, Integer::sum);
+        if (keep && times > MOST_LOGGED) {
+            if (times == MOST_LOGGED + 1) Log.bad(id + " keeps breaking " + when + ", the rest of this minute isn't logged", null);
+            return;
+        }
+        String text = id + " broke " + when + (keep ? "" : client ? ", turned its client code off" : ", turned it off");
+        Log.bad(text, error);
+        text += (cause == null ? "" : "\n  " + cause.place()) + "\n  " + Crash.describe(error);
+        if (!keep || times == 1 || !Side.now.keepsGoing()) {
+            Errors.add(this, text);
+            Side.now.show(text, true);
+        }
+    }
+
+    synchronized void back() {
+        broke = 0;
+        lately.clear();
+        off = false;
+        stopped = false;
+        if (half != null) half.back();
+        if (file != null) Errors.clear(file);
+    }
+
+    void stop() {
+        off = true;
+        if (half != null) half.stop();
+        stopped = true;
     }
 }

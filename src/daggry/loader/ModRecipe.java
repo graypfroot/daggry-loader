@@ -33,8 +33,10 @@ final class ModRecipe implements Recipe {
     }
 
     static String full(String item) {
-        if (item.startsWith("#")) return "#" + full(item.substring(1));
-        return item.contains(":") ? item : "minecraft:" + item;
+        if (item.contains(":")) return item;
+        int tag = 0;
+        while (tag < item.length() && item.charAt(tag) == '#') tag++;
+        return item.substring(0, tag) + "minecraft:" + item.substring(tag);
     }
 
     @Override

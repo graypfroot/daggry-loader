@@ -1,24 +1,34 @@
 package daggry.loader;
 
+import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.CommandDispatcher;
 
-import net.minecraft.CrashReport;
-import net.minecraft.client.KeyMapping;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.TitleScreen;
-import net.minecraft.client.gui.screens.worldselection.WorldOpenFlows;
+import io.netty.channel.ChannelFutureListener;
+
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.Connection;
+import net.minecraft.network.PacketListener;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.server.network.ServerCommonPacketListenerImpl;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraft.server.network.ServerLoginPacketListenerImpl;
+import net.minecraft.network.protocol.login.custom.CustomQueryPayload;
+import net.minecraft.network.protocol.login.custom.CustomQueryAnswerPayload;
+import net.minecraft.network.protocol.login.ServerboundCustomQueryAnswerPacket;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
+import net.minecraft.network.protocol.common.ServerboundPongPacket;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.PlayerChatMessage;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.ServerPlayerGameMode;
 import net.minecraft.server.network.CommonListenerCookie;
-import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.packs.PackResources;
 import net.minecraft.server.packs.PackType;
 import net.minecraft.server.players.PlayerList;
@@ -30,31 +40,24 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.SolidDebugger;
 import net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.lang.reflect.Field;
+import java.nio.file.Path;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
 public final class Hooks {
-    public static void titleScreen(TitleScreen screen) {
-        Errors.addButton(screen);
-    }
-
-    public static void started() {
-        Errors.shown = true;
-        for (LoadedMod mod : Mods.all)
-            for (Runnable run : mod.start) mod.run("while the game was starting", run);
-        Reload.watch();
-    }
-
     public static void blocks() {
         Blocks.register();
     }
@@ -64,14 +67,12 @@ public final class Hooks {
         SolidDebugger.runAndDump(next);
     }
 
-    public static boolean openWorld(WorldOpenFlows opener, LevelStorageAccess world, Runnable back) {
-        return Worlds.hold(opener, world, back);
-    }
-
     public static void worldLoaded(MinecraftServer server) {
-        Worlds.remember(server.getWorldPath(Worlds.LIST));
+        Worlds.remember(server.getWorldPath(LevelResource.ROOT).normalize().resolve("daggry.txt"));
+        if (server.isDedicatedServer()) ServerSide.start(server);
         Saves.open(server);
         Live.open(server);
+        Events.opened();
     }
 
     public static void worldSaving() {
@@ -85,18 +86,6 @@ public final class Hooks {
 
     public static void commands(CommandDispatcher<CommandSourceStack> to) {
         Commands.register(to);
-    }
-
-    public static KeyMapping[] addKeys(KeyMapping[] keys) {
-        return Keys.add(keys);
-    }
-
-    public static void checkKeys() {
-        Keys.check();
-    }
-
-    public static boolean crashed(Minecraft game, CrashReport report) {
-        return Crash.recover(game, report);
     }
 
     public static void items() {
@@ -123,7 +112,7 @@ public final class Hooks {
                 Field field = CreativeModeTab.class.getDeclaredField(name);
                 field.setAccessible(true);
                 Collection<ItemStack> shown = (Collection<ItemStack>) field.get(tab);
-                for (var item : add) shown.add(new ItemStack(item));
+                for (var item : add) if (Side.now.offers(Bits.id(item))) shown.add(new ItemStack(item));
             }
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.bad("couldn't add items to the creative menu", error);
@@ -143,7 +132,7 @@ public final class Hooks {
     }
 
     public static void joined(PlayerList list, Connection connection, ServerPlayer player, CommonListenerCookie cookie) {
-        Events.joined(player);
+        Events.joined(connection, player);
     }
 
     public static void left(PlayerList list, ServerPlayer player) {
@@ -154,8 +143,8 @@ public final class Hooks {
         if (!alive) Events.respawned(player);
     }
 
-    public static boolean said(ServerGamePacketListenerImpl connection, PlayerChatMessage message) {
-        return Events.said(connection.player, message.signedContent());
+    public static void said(PlayerList list, PlayerChatMessage message, ServerPlayer player, ChatType.Bound how) {
+        if (!Events.said(player, message.signedContent())) list.broadcastChatMessage(message, player, how);
     }
 
     public static void placed(Block block, Level level, BlockPos pos, BlockState state, LivingEntity by, ItemStack stack) {
@@ -168,7 +157,7 @@ public final class Hooks {
     }
 
     public static InteractionResult used(ServerPlayerGameMode mode, ServerPlayer player, Level level, ItemStack stack, InteractionHand hand) {
-        return Events.used(player) ? InteractionResult.FAIL : null;
+        return Events.used(player, stack) ? InteractionResult.FAIL : null;
     }
 
     public static InteractionResult touched(Player player, Entity entity, InteractionHand hand, Vec3 where) {
@@ -177,5 +166,82 @@ public final class Hooks {
 
     public static BlockState blockBreak(Block block, Level level, BlockPos pos, BlockState state, Player player) {
         return Events.mined(block, level, pos, player) ? null : block.playerWillDestroy(level, pos, state, player);
+    }
+
+    public static void serverStart(String[] args) {
+        if (Mods.dir == null) Mods.load(Path.of("").toAbsolutePath());
+    }
+
+    public static void worldCheck(LevelStorageAccess world) {
+        if (!Worlds.refuse(world.getLevelPath(LevelResource.ROOT).normalize().resolve("daggry.txt"))) return;
+        try {
+            world.close();
+        } catch (IOException error) {
+            Log.bad("couldn't close the world", error);
+        }
+        System.exit(1);
+    }
+
+    public static void stopping(MinecraftServer server) {
+        Events.stopping(server);
+    }
+
+    public static boolean hold(ServerLoginPacketListenerImpl login, Connection connection, GameProfile profile) {
+        return Hello.hold(connection, Bits.refused(connection, profile), login::disconnect);
+    }
+
+    public static boolean answered(ServerLoginPacketListenerImpl login, Connection connection, ServerboundCustomQueryAnswerPacket packet) {
+        return Wire.ours(packet) && Hello.answered(connection, Wire.bytes(packet));
+    }
+
+    public static CustomQueryPayload readAsk(Identifier id, FriendlyByteBuf from) {
+        return Wire.readAsk(id, from);
+    }
+
+    public static CustomQueryAnswerPayload readAnswer(int id, FriendlyByteBuf from) {
+        return Wire.readAnswer(id, from);
+    }
+
+    public static boolean pong(ServerCommonPacketListenerImpl listener, ServerboundPongPacket packet) {
+        return Track.pong(listener, packet, packet.getId());
+    }
+
+    public static void levelTicked(ServerLevel level) {
+        Track.record(level);
+    }
+
+    public static boolean unseen(Entity entity, ServerPlayer viewer) {
+        return Track.hidden(entity, viewer);
+    }
+
+    public static boolean offTheMap(LivingEntity entity, ServerPlayer viewer) {
+        return Track.hidden(entity, viewer);
+    }
+
+    public static boolean quiet(PlayerList list, Player from, double x, double y, double z, double range, ResourceKey<Level> world, Packet<?> packet) {
+        return Track.quiet(list, from, x, y, z, range, world, packet);
+    }
+
+    public static AABB reach(Entity target, ServerGamePacketListenerImpl from) {
+        return Track.reach(target, from);
+    }
+
+    public static void packetIn(Packet<?> packet, PacketListener listener) {
+        Packets.arriving(packet, listener);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void packetNow(Packet packet, PacketListener listener) {
+        if (!Packets.handling(packet, listener)) packet.handle(listener);
+    }
+
+    public static boolean packetOut(ServerCommonPacketListenerImpl listener, Packet<?> packet, ChannelFutureListener then) {
+        return Packets.sending(listener, packet);
+    }
+
+    public static boolean arrived(ServerGamePacketListenerImpl listener, ServerboundCustomPayloadPacket packet) {
+        String path = Wire.path(packet);
+        if (path != null) Inbox.arrived(listener, packet, path);
+        return path != null;
     }
 }
