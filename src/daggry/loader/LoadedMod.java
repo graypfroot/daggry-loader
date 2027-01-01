@@ -118,20 +118,33 @@ final class LoadedMod implements Game {
 
     @Override
     public Recipe craft(String item, int count) {
-        return recipe(item, count, false);
+        return recipe(item, count, "", "crafting");
     }
 
     @Override
     public void smelt(String from, String to) {
-        recipe(to, 1, true).from(from);
+        recipe(to, 1, "", "smelting").from(from);
+        recipe(to, 1, "_from_blasting", "blasting").from(from);
     }
 
-    private ModRecipe recipe(String item, int count, boolean furnace) {
+    @Override
+    public void cook(String from, String to) {
+        recipe(to, 1, "", "smelting").from(from);
+        recipe(to, 1, "_from_smoking", "smoking").from(from);
+        recipe(to, 1, "_from_campfire", "campfire_cooking").from(from);
+    }
+
+    @Override
+    public Recipe smith(String item) {
+        return recipe(item, 1, "", "smithing_transform");
+    }
+
+    private ModRecipe recipe(String item, int count, String more, String kind) {
         onlyWhileLoading("make recipes");
-        String base = item.substring(item.indexOf(':') + 1);
+        String base = item.substring(item.indexOf(':') + 1) + more;
         String name = base;
         for (int n = 2; taken(name); n++) name = base + "_" + n;
-        ModRecipe recipe = new ModRecipe(this, name, item, count, furnace);
+        ModRecipe recipe = new ModRecipe(this, name, item, count, kind);
         recipes.add(recipe);
         return recipe;
     }
@@ -169,7 +182,8 @@ final class LoadedMod implements Game {
                 continue;
             }
             item.fixed = before.fixed;
-            changed(item.path, before.fixed, item.settings(), later);
+            item.undressed = before.undressed;
+            changed(item.path, before.fixed, item.fixed(), later);
             Items.swap(item);
         }
         for (ModBlock block : List.copyOf(blocks)) {
@@ -193,6 +207,8 @@ final class LoadedMod implements Game {
         for (ModItem item : old.items) {
             if (items.stream().anyMatch(i -> i.path.equals(item.path))) continue;
             item.use.clear();
+            item.eat.clear();
+            item.hit.clear();
             items.add(item);
             if (file != null) later.add("removed item " + item.path);
         }
@@ -222,6 +238,7 @@ final class LoadedMod implements Game {
         for (ModItem item : items) all.append(item.path).append(new TreeMap<>(item.settings())).append(item.use.isEmpty());
         for (ModBlock block : blocks) {
             all.append(block.path).append(block.use.isEmpty()).append(block.tool);
+            if (block.fuel != null) all.append("fuel").append(block.fuel);
             block.settings().forEach((name, value) -> all.append(name).append(value));
         }
         return Integer.toHexString(all.toString().hashCode());

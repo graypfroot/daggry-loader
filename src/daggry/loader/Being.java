@@ -204,7 +204,7 @@ abstract class Being implements Living {
 
     @Override
     public void hurt(double damage, Player by) {
-        hurt(damage, real().damageSources().playerAttack((net.minecraft.world.entity.player.Player) ((Being) by).real()));
+        Events.byCode(() -> hurt(damage, real().damageSources().playerAttack((net.minecraft.world.entity.player.Player) ((Being) by).real())));
     }
 
     private void hurt(double damage, DamageSource from) {

@@ -197,6 +197,7 @@ final class Mods {
         } catch (InvocationTargetException error) {
             throw error.getCause();
         }
+        for (ModItem item : mod.items) item.check();
         for (ModRecipe recipe : mod.recipes) recipe.check();
         mod.loaded = true;
         return mod;

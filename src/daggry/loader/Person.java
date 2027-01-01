@@ -15,11 +15,15 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameType;
 
+import java.util.List;
+
 final class Person extends Being implements Player {
+    private static final List<EquipmentSlot> WORN = List.of(EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET);
     private ServerPlayer player;
 
     Person(LoadedMod mod, net.minecraft.world.entity.player.Player real) {
@@ -158,6 +162,19 @@ final class Person extends Being implements Player {
     public Thing holding() {
         String id = Bits.id(player().getMainHandItem());
         return () -> id;
+    }
+
+    @Override
+    public boolean wearing(String item) {
+        Bits.item(item);
+        String id = ModRecipe.full(item);
+        return WORN.stream().anyMatch(slot -> Bits.id(player().getItemBySlot(slot)).equals(id));
+    }
+
+    @Override
+    public boolean mine(Place place) {
+        var at = Live.spot(place);
+        return !gone() && place.world().equals(Bits.name(player().level())) && Events.mine(mod, player(), at);
     }
 
     @Override

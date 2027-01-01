@@ -26,6 +26,7 @@ final class ModBlock implements CustomBlock {
     String like;
     Float hardness;
     Integer light;
+    Integer fuel;
     String sound;
     String tool;
     String level;
@@ -121,6 +122,13 @@ final class ModBlock implements CustomBlock {
         changing();
         if (level < 0 || level > 15) throw new IllegalArgumentException("light has to be 0 to 15, not " + level);
         light = level;
+        return this;
+    }
+
+    @Override
+    public CustomBlock fuel(double items) {
+        changing();
+        fuel = ModItem.ticks(items);
         return this;
     }
 

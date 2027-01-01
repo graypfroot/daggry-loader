@@ -10,7 +10,7 @@ loads minecraft mods made with [daggry-api](https://github.com/graypfroot/daggry
 - if minecraft crashes you go back to the menu instead of the desktop
 - warns you before opening a world with missing mods
 - runs on servers too. players only need it for mods with items or blocks
-- about 270 KB, no dependencies
+- about 300 KB, no dependencies
 
 java edition 26.4.1 for now.
 

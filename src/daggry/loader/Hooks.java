@@ -5,9 +5,11 @@ import com.mojang.brigadier.CommandDispatcher;
 
 import io.netty.channel.ChannelFutureListener;
 
+import net.minecraft.advancements.predicates.ItemPredicate;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.component.DataComponentInitializers.PendingComponents;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketListener;
 import net.minecraft.network.protocol.Packet;
@@ -39,7 +41,10 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.ItemInstance;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.item.crafting.TransmuteRecipe;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -92,9 +97,37 @@ public final class Hooks {
         Items.register();
     }
 
+    public static void bound(PendingComponents<?> made) {
+        if (made.key() == Registries.ITEM) Items.fill();
+    }
+
+    public static boolean is(ItemStack stack, Object item) {
+        return Items.is(stack, item);
+    }
+
+    public static boolean matches(ItemPredicate wanted, ItemInstance tool) {
+        if (wanted.test(tool)) return true;
+        ItemStack like = tool instanceof ItemStack stack ? Items.asLiked(stack) : null;
+        return like != null && like != tool && wanted.test(like);
+    }
+
+    public static ItemStack worn(ItemStackTemplate into, ItemStack from) {
+        return Items.worn(into, from);
+    }
+
+    public static ItemStack upgraded(ItemStackTemplate into, ItemStack from) {
+        return TransmuteRecipe.createWithOriginalComponents(into, worn(into, from));
+    }
+
     public static List<PackResources> packs(PackType type, List<PackResources> packs) {
         if (packs.isEmpty()) return packs;
-        Pack ours = new Pack(type, packs);
+        Pack ours;
+        try {
+            ours = new Pack(type, packs);
+        } catch (RuntimeException error) {
+            Log.bad("couldn't put the mods' files together", error);
+            return packs;
+        }
         if (ours.files.isEmpty()) return packs;
         List<PackResources> all = new ArrayList<>(packs);
         all.add(1, ours);
@@ -103,17 +136,14 @@ public final class Hooks {
 
     @SuppressWarnings("unchecked")
     public static void fillTab(CreativeModeTab tab) {
-        Identifier id = BuiltInRegistries.CREATIVE_MODE_TAB.getKey(tab);
-        var add = Identifier.withDefaultNamespace("ingredients").equals(id) ? Items.made
-            : Identifier.withDefaultNamespace("building_blocks").equals(id) ? Items.blocks : List.<net.minecraft.world.item.Item>of();
-        if (add.isEmpty()) return;
         try {
+            List<Collection<ItemStack>> shown = new ArrayList<>();
             for (String name : List.of("displayItems", "displayItemsSearchTab")) {
                 Field field = CreativeModeTab.class.getDeclaredField(name);
                 field.setAccessible(true);
-                Collection<ItemStack> shown = (Collection<ItemStack>) field.get(tab);
-                for (var item : add) if (Side.now.offers(Bits.id(item))) shown.add(new ItemStack(item));
+                shown.add((Collection<ItemStack>) field.get(tab));
             }
+            Tabs.fill(tab, shown);
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.bad("couldn't add items to the creative menu", error);
         }
@@ -129,6 +159,10 @@ public final class Hooks {
 
     public static float hurt(LivingEntity entity, ServerLevel level, DamageSource from, float damage) {
         return Events.hurt(entity, from, damage);
+    }
+
+    public static boolean landed() {
+        return Events.landed();
     }
 
     public static void joined(PlayerList list, Connection connection, ServerPlayer player, CommonListenerCookie cookie) {

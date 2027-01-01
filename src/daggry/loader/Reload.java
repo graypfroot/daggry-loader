@@ -206,7 +206,8 @@ final class Reload {
         for (LoadedMod mod : Mods.all) {
             all.append(mod.id).append('\n');
             for (ModRecipe recipe : mod.recipes) all.append(recipe.id).append(recipe.json()).append('\n');
-            for (ModBlock block : mod.blocks) all.append(block.path).append(block.drops).append(block.tool).append(block.level).append(block.like).append('\n');
+            for (ModItem item : mod.items) all.append(item.path).append(item.like()).append((Object) item.get("fuel")).append(item.breaks()).append((Object) item.get("stack size")).append((Object) item.get("repair")).append((Object) item.get("leftover")).append('\n');
+            for (ModBlock block : mod.blocks) all.append(block.path).append(block.fuel).append(block.drops).append(block.tool).append(block.level).append(block.like).append('\n');
             for (ModCommand command : mod.used.values()) all.append(command.words).append(command.cheats).append('\n');
         }
         return all.toString();
@@ -216,7 +217,12 @@ final class Reload {
         StringBuilder all = new StringBuilder();
         for (LoadedMod mod : Mods.all) {
             all.append(mod.id).append('\n');
-            for (ModItem item : mod.items) all.append(item.path).append(item.name).append(item.texture).append(stamp(item.texture)).append('\n');
+            for (ModItem item : mod.items) {
+                all.append(item.path).append(item.name).append(item.like()).append(item.held()).append(item.texture).append(stamp(item.texture)).append(item.worn);
+                if (item.worn != null) all.append(stamp(item.worn));
+                for (String state : Shapes.states(item)) all.append(stamp(Shapes.picture(item, state)));
+                all.append('\n');
+            }
             for (ModBlock block : mod.blocks) {
                 all.append(block.path).append(block.name);
                 block.textures.forEach((side, file) -> all.append(side).append(file).append(stamp(file)));

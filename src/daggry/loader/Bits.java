@@ -32,8 +32,10 @@ import net.minecraft.server.permissions.Permissions;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.util.Prediction;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
@@ -42,6 +44,7 @@ import net.minecraft.world.entity.EntitySpawnRequest;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
@@ -182,6 +185,15 @@ final class Bits {
         return entity instanceof LivingEntity living ? living.damageCooldownTime : 0;
     }
 
+    static void safe(LivingEntity entity, int ticks, float damage) {
+        try {
+            entity.damageCooldownTime = ticks;
+            LAST_HURT.setFloat(entity, damage);
+        } catch (IllegalAccessException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
     static float lastHurt(LivingEntity entity) {
         try {
             return LAST_HURT.getFloat(entity);
@@ -284,6 +296,27 @@ final class Bits {
 
     static double blockReach(ServerPlayer player) {
         return player.blockInteractionRange();
+    }
+
+    static Item weapon(DamageSource from) {
+        ItemStack stack = from.is(DamageTypes.THORNS) ? null : from.getWeaponItem();
+        return stack == null ? null : stack.getItem();
+    }
+
+    static void wear(ItemStack stack, int uses, Player by, InteractionHand hand) {
+        stack.hurtAndBreak(uses, by, hand);
+    }
+
+    static void consume(ItemStack stack, int count, Player by) {
+        stack.consume(count, by);
+    }
+
+    static void cool(Player player, Item item, int ticks) {
+        player.getCooldowns().addCooldown(new ItemStack(item), ticks);
+    }
+
+    static boolean cooling(Player player, Item item) {
+        return player.getCooldowns().isOnCooldown(new ItemStack(item));
     }
 
     static ClipContext.Fluid aims(ItemStack stack) {

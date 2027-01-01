@@ -41,16 +41,35 @@ final class Pack implements PackResources {
     Pack(PackType type, List<PackResources> others) {
         this.type = type;
         for (LoadedMod mod : Mods.all) {
-            if (type == PackType.CLIENT_RESOURCES) pictures(mod);
+            if (type == PackType.CLIENT_RESOURCES) pictures(mod, others);
             else {
                 recipes(mod, others);
                 drops(mod);
             }
         }
-        if (type == PackType.SERVER_DATA) tools(others);
+        if (type == PackType.SERVER_DATA) {
+            tools(others);
+            groups(others);
+            fuels();
+            dyes(others);
+        }
     }
 
-    private void pictures(LoadedMod mod) {
+    private JsonObject vanilla(List<PackResources> others, String path) {
+        Identifier file = Identifier.tryParse(path);
+        if (file != null) for (PackResources pack : others) {
+            IoSupplier<InputStream> data = pack.getResource(type, file);
+            if (data == null) continue;
+            try (Reader reader = new InputStreamReader(data.get(), StandardCharsets.UTF_8)) {
+                return JsonParser.parseReader(reader).getAsJsonObject();
+            } catch (IOException | RuntimeException error) {
+                Log.bad("couldn't read " + path + " in " + pack.packId(), error);
+            }
+        }
+        return null;
+    }
+
+    private void pictures(LoadedMod mod, List<PackResources> others) {
         if (mod.items.isEmpty() && mod.blocks.isEmpty() && mod.keys.isEmpty()) return;
         JsonObject names = new JsonObject();
         if (!mod.keys.isEmpty()) names.addProperty("key.category." + mod.id + ".keys", LoadedMod.title(mod.id));
@@ -70,15 +89,71 @@ final class Pack implements PackResources {
             text(mod.id, "items/" + block.path + ".json", "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"" + model + "\"}}");
             names.addProperty("block." + mod.id + "." + block.path, block.name);
         }
+        Shapes shapes = new Shapes(path -> vanilla(others, path), true);
         for (ModItem item : mod.items) {
-            String model = mod.id + ":item/" + item.path;
-            text(mod.id, "items/" + item.path + ".json", "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"" + model + "\"}}");
-            text(mod.id, "models/item/" + item.path + ".json", "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"" + model + "\"}}");
+            shapes.item(item);
             names.addProperty("item." + mod.id + "." + item.path, item.name);
-            picture(item.id(), mod.id, "textures/item/" + item.path + ".png", item.texture);
+            if (ModItem.WORN.contains(item.kind())) worn(item, others);
         }
+        shapes.files.forEach((path, json) -> text(mod.id, path + ".json", json.toString()));
+        shapes.pictures.forEach((path, file) -> files.put(Identifier.fromNamespaceAndPath(mod.id, "textures/" + path + ".png"), IoSupplier.create(file)));
         text(mod.id, "lang/en_us.json", names.toString());
     }
+
+    private void worn(ModItem item, List<PackResources> others) {
+        String like = item.like().substring(10), made = like.substring(0, Math.max(0, like.lastIndexOf('_')));
+        JsonObject look = vanilla(others, "equipment/" + (made.equals("golden") ? "gold" : made.equals("turtle") ? "turtle_scute" : made) + ".json");
+        byte[] png = Pictures.worn(item);
+        if (png != null) {
+            String layer = item.kind().equals("leggings") ? "humanoid_leggings" : "humanoid";
+            JsonObject picture = new JsonObject(), layers = new JsonObject(), old = look == null ? new JsonObject() : look.getAsJsonObject("layers");
+            picture.addProperty("texture", item.id());
+            layers.add(layer, list(picture));
+            if (old.has("humanoid_baby")) layers.add("humanoid_baby", old.get("humanoid_baby"));
+            look = new JsonObject();
+            look.add("layers", layers);
+            files.put(Identifier.fromNamespaceAndPath(item.mod.id, "textures/entity/equipment/" + layer + "/" + item.path + ".png"), () -> new ByteArrayInputStream(png));
+        }
+        if (look != null) text(item.mod.id, "equipment/" + item.path + ".json", look.toString());
+    }
+
+    private void groups(List<PackResources> others) {
+        Groups groups = new Groups("tags/item");
+        if (!groups.empty()) for (PackResources pack : others) for (String space : pack.getNamespaces(PackType.SERVER_DATA)) pack.listResources(PackType.SERVER_DATA, space, "tags/item", (file, data) -> {
+            try (Reader reader = new InputStreamReader(data.get(), StandardCharsets.UTF_8)) {
+                groups.read(file.toString(), JsonParser.parseReader(reader).getAsJsonObject());
+            } catch (IOException | RuntimeException error) {
+                Log.bad("couldn't read the tag " + file + " in " + pack.packId(), error);
+            }
+        });
+        groups.files().forEach((file, json) -> text(file.substring(0, file.indexOf(':')), file.substring(file.indexOf(':') + 1), json));
+    }
+
+    private void fuels() {
+        for (LoadedMod mod : Mods.all) {
+            for (ModItem item : mod.items) fuel(item.id(), item.get("fuel"));
+            for (ModBlock block : mod.blocks) fuel(block.id(), block.fuel);
+        }
+    }
+
+    private void fuel(String id, Integer ticks) {
+        if (ticks == null || ticks == 0) return;
+        String[] name = id.split(":");
+        text(name[0], "context_int_provider/fuel/" + name[1] + ".json", "{\"type\":\"minecraft:div\",\"left\":" + ticks + ",\"right\":{\"type\":\"minecraft:conditional\",\"condition\":\"minecraft:block/fast_cooking\","
+            + "\"on_false\":\"minecraft:cooking/normal_burn_time_reduction_factor\",\"on_true\":\"minecraft:cooking/fast_burn_time_reduction_factor\"}}");
+    }
+
+    private void dyes(List<PackResources> others) {
+        for (LoadedMod mod : Mods.all) for (ModItem item : mod.items) {
+            if (item.like() == null || !item.like().startsWith("minecraft:leather_") || !ModItem.WORN.contains(item.kind())) continue;
+            JsonObject recipe = vanilla(others, "recipe/" + item.like().substring(10) + "_dyed.json");
+            if (recipe == null || !recipe.has("target")) continue;
+            recipe.addProperty("target", item.id());
+            recipe.getAsJsonObject("result").addProperty("id", item.id());
+            text(mod.id, "recipe/dyed/" + item.path + ".json", recipe.toString());
+        }
+    }
+
 
     private void picture(String id, String mod, String path, Path file) {
         if (Files.isRegularFile(file)) files.put(Identifier.fromNamespaceAndPath(mod, path), IoSupplier.create(file));

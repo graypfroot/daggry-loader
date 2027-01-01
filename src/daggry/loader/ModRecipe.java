@@ -16,20 +16,21 @@ final class ModRecipe implements Recipe {
     final LoadedMod mod;
     final String id;
     final String result;
+    final String kind;
+    private final StackTraceElement[] line = new Throwable().getStackTrace();
     volatile boolean told;
-    private final int count;
-    private final boolean furnace;
+    final int count;
     private final List<String> loose = new ArrayList<>();
     private final Map<Character, String> letters = new TreeMap<>();
     private String[] rows;
 
-    ModRecipe(LoadedMod mod, String id, String result, int count, boolean furnace) {
+    ModRecipe(LoadedMod mod, String id, String result, int count, String kind) {
         if (count < 1 || count > 99) throw new IllegalArgumentException("a recipe can make 1 to 99, not " + count);
         this.mod = mod;
         this.id = id;
         this.result = full(result);
         this.count = count;
-        this.furnace = furnace;
+        this.kind = kind;
     }
 
     static String full(String item) {
@@ -62,7 +63,23 @@ final class ModRecipe implements Recipe {
     }
 
     void check() {
+        try {
+            look();
+        } catch (IllegalArgumentException error) {
+            error.setStackTrace(line);
+            throw error;
+        }
+    }
+
+    private void look() {
         String name = "recipe for " + result;
+        for (ModItem item : mod.items)
+            if (count > 1 && item.id().equals(result) && (item.has("like") || item.has("durability")) && !item.stacks()) throw new IllegalArgumentException(name + " makes " + count + ", but it can't stack");
+        if (kind.equals("smithing_transform")) {
+            if (rows != null || !letters.isEmpty()) throw new IllegalArgumentException(name + " is for the smithing table, use from() twice instead of shape()");
+            if (loose.size() != 2) throw new IllegalArgumentException(name + " needs from() twice, first what gets upgraded and then what it costs");
+            return;
+        }
         if (rows == null) {
             if (!letters.isEmpty()) throw new IllegalArgumentException(name + " uses with() but has no shape()");
             if (loose.isEmpty()) throw new IllegalArgumentException(name + " has no ingredients");
@@ -88,10 +105,13 @@ final class ModRecipe implements Recipe {
 
     JsonObject json() {
         JsonObject json = new JsonObject();
-        json.addProperty("type", furnace ? "minecraft:smelting" : rows == null ? "minecraft:crafting_shapeless" : "minecraft:crafting_shaped");
-        if (furnace) {
+        json.addProperty("type", !kind.equals("crafting") ? "minecraft:" + kind : rows == null ? "minecraft:crafting_shapeless" : "minecraft:crafting_shaped");
+        if (kind.equals("smithing_transform")) {
+            json.addProperty("base", loose.get(0));
+            json.addProperty("addition", loose.get(1));
+        } else if (!kind.equals("crafting")) {
             json.addProperty("ingredient", loose.get(0));
-            json.addProperty("cookingtime", 200);
+            json.addProperty("cookingtime", kind.equals("campfire_cooking") ? 600 : 200);
             json.addProperty("experience", 0.1);
         } else if (rows == null) {
             JsonArray all = new JsonArray();

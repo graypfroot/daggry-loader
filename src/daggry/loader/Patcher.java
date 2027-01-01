@@ -96,6 +96,36 @@ final class Patcher implements ClassFileTransformer {
         stopIf("net/minecraft/server/network/ServerCommonPacketListenerImpl", "send", "(Lnet/minecraft/network/protocol/Packet;Lio/netty/channel/ChannelFutureListener;)V", "packetOut"),
         first("net/minecraft/server/Main", "main", "([Ljava/lang/String;)V", code -> code.aload(0).invokestatic(HOOKS, "serverStart", MethodTypeDesc.ofDescriptor("([Ljava/lang/String;)V"))),
         look("net/minecraft/server/Main", "main", "([Ljava/lang/String;)V", "validateAndCreateAccess", "worldCheck"),
+        swapCall("net/minecraft/world/level/storage/loot/predicates/MatchTool", "test", "(Lnet/minecraft/world/level/storage/loot/LootContext;)Z",
+            "net/minecraft/advancements/predicates/ItemPredicate", "test", "matches"),
+        swapCall("net/minecraft/world/item/crafting/SmithingTransformRecipe", "assemble", "(Lnet/minecraft/world/item/crafting/SmithingRecipeInput;)Lnet/minecraft/world/item/ItemStack;",
+            "net/minecraft/world/item/crafting/TransmuteRecipe", "createWithOriginalComponents", "upgraded"),
+        atEnd("net/minecraft/core/component/DataComponentInitializers$1", "apply", "()V", "bound", "net/minecraft/core/component/DataComponentInitializers$PendingComponents"),
+        alike("net/minecraft/world/entity/Entity"),
+        alike("net/minecraft/world/entity/LivingEntity"),
+        alike("net/minecraft/world/entity/projectile/ProjectileUtil"),
+        alike("net/minecraft/world/entity/player/Player"),
+        alike("net/minecraft/world/entity/animal/wolf/Wolf"),
+        alike("net/minecraft/world/entity/monster/piglin/Piglin"),
+        alike("net/minecraft/world/entity/monster/piglin/PiglinAi"),
+        alike("net/minecraft/world/entity/animal/sheep/Sheep"),
+        alike("net/minecraft/world/entity/animal/cow/MushroomCow"),
+        alike("net/minecraft/world/entity/animal/golem/SnowGolem"),
+        alike("net/minecraft/world/entity/animal/golem/CopperGolem"),
+        alike("net/minecraft/world/entity/animal/equine/AbstractHorse"),
+        alike("net/minecraft/world/entity/animal/equine/Llama"),
+        alike("net/minecraft/world/entity/decoration/LeashFenceKnotEntity"),
+        alike("net/minecraft/world/entity/monster/cubemob/SulfurCube"),
+        alike("net/minecraft/world/entity/monster/skeleton/AbstractSkeleton"),
+        alike("net/minecraft/world/entity/monster/skeleton/Bogged"),
+        alike("net/minecraft/world/entity/monster/zombie/ZombieVillager"),
+        alike("net/minecraft/world/level/block/BeehiveBlock"),
+        alike("net/minecraft/world/level/block/PowderSnowBlock"),
+        alike("net/minecraft/world/level/block/PumpkinBlock"),
+        alike("net/minecraft/world/level/block/TripWireBlock"),
+        alike("net/minecraft/client/player/AbstractClientPlayer"),
+        alike("net/minecraft/client/player/FirstPersonHandsAndItems"),
+        alike("net/minecraft/client/renderer/entity/AbstractSkeletonRenderer"),
         atEnd("net/minecraft/commands/Commands", "registerVanillaCommands",
             "(Lcom/mojang/brigadier/CommandDispatcher;Lnet/minecraft/commands/Commands$CommandSelection;Lnet/minecraft/commands/CommandBuildContext;)V",
             "commands", "com/mojang/brigadier/CommandDispatcher")
@@ -103,6 +133,17 @@ final class Patcher implements ClassFileTransformer {
 
     private static ClassDesc hooks(String owner) {
         return owner.startsWith("net/minecraft/client/") ? CLIENT : HOOKS;
+    }
+
+    private static Patch alike(String owner) {
+        return new Patch(owner, null, null, hit -> (code, element) -> {
+            if (element instanceof InvokeInstruction i && i.name().equalsString("is") && i.type().equalsString("(Ljava/lang/Object;)Z") && i.owner().asInternalName().equals("net/minecraft/world/item/ItemStack")) {
+                code.invokestatic(HOOKS, "is", MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/item/ItemStack;Ljava/lang/Object;)Z"));
+                hit.set(true);
+            } else {
+                code.with(element);
+            }
+        });
     }
 
     private static Patch hide(String owner) {
@@ -221,7 +262,7 @@ final class Patcher implements ClassFileTransformer {
         return first(owner, method, desc, code -> {
             int slot = code.parameterSlot(type.parameterCount() - 1);
             everything(code, type).invokestatic(hooks(owner), hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)).changeReturnType(ConstantDescs.CD_float))
-                .fstore(slot).fload(slot).fconst_0().fcmpg().ifThen(Opcode.IFLT, no -> no.iconst_0().ireturn());
+                .fstore(slot).fload(slot).fconst_0().fcmpg().ifThen(Opcode.IFLT, no -> no.invokestatic(hooks(owner), "landed", MethodTypeDesc.ofDescriptor("()Z")).ireturn());
         });
     }
 
@@ -299,7 +340,7 @@ final class Patcher implements ClassFileTransformer {
             try {
                 bytes = apply(loader, patch, bytes);
             } catch (Throwable error) {
-                Log.bad("couldn't patch " + name + "." + patch.method, error);
+                Log.bad("couldn't patch " + name + (patch.method == null ? "" : "." + patch.method), error);
             }
         }
         return bytes;
@@ -310,7 +351,7 @@ final class Patcher implements ClassFileTransformer {
             ClassHierarchyResolver.ofResourceParsing(loader).orElse(ClassHierarchyResolver.defaultResolver()).cached()));
         AtomicBoolean hit = new AtomicBoolean();
         byte[] out = file.transformClass(file.parse(bytes), ClassTransform.transformingMethodBodies(
-            m -> m.methodName().equalsString(patch.method) && m.methodType().equalsString(patch.desc),
+            m -> patch.method == null || m.methodName().equalsString(patch.method) && m.methodType().equalsString(patch.desc),
             patch.code.apply(hit)));
         if (!hit.get()) throw new IllegalStateException("nothing to patch, this minecraft version isn't supported yet");
         return out;
