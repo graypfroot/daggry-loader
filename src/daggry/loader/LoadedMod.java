@@ -1,6 +1,9 @@
 package daggry.loader;
 
 import daggry.api.BlockBreak;
+import daggry.api.BlockClick;
+import daggry.api.BlockPlace;
+import daggry.api.Chat;
 import daggry.api.Command;
 import daggry.api.CommandUse;
 import daggry.api.CustomBlock;
@@ -9,7 +12,17 @@ import daggry.api.Game;
 import daggry.api.Item;
 import daggry.api.Key;
 import daggry.api.KeyUse;
+import daggry.api.MobClick;
+import daggry.api.MobDeath;
+import daggry.api.MobHit;
+import daggry.api.MobKill;
+import daggry.api.Player;
+import daggry.api.PlayerDeath;
+import daggry.api.PlayerEvent;
+import daggry.api.PlayerHurt;
 import daggry.api.Recipe;
+import daggry.api.Task;
+import daggry.api.World;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -18,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
@@ -31,7 +45,12 @@ final class LoadedMod implements Game {
     final List<ModRecipe> recipes = new ArrayList<>();
     final ModCommand.Node commands = new ModCommand.Node(null);
     final List<Runnable> start = new CopyOnWriteArrayList<>();
-    final List<Consumer<BlockBreak>> blockBreak = new CopyOnWriteArrayList<>();
+    final List<Runnable> ticks = new CopyOnWriteArrayList<>();
+    final List<Live.Clock> clocks = new CopyOnWriteArrayList<>();
+    final List<Consumer<PlayerEvent>> join = new CopyOnWriteArrayList<>();
+    final List<Consumer<PlayerEvent>> leave = new CopyOnWriteArrayList<>();
+    final List<Consumer<PlayerEvent>> respawn = new CopyOnWriteArrayList<>();
+    private final Map<Class<?>, List<Consumer<?>>> listeners = new ConcurrentHashMap<>();
     volatile boolean off;
     volatile boolean loaded;
 
@@ -189,7 +208,119 @@ final class LoadedMod implements Game {
 
     @Override
     public void onBlockBreak(Consumer<BlockBreak> run) {
-        blockBreak.add(run);
+        on(BlockBreak.class, run);
+    }
+
+    @Override
+    public void onBlockPlace(Consumer<BlockPlace> run) {
+        on(BlockPlace.class, run);
+    }
+
+    @Override
+    public void onBlockClick(Consumer<BlockClick> run) {
+        on(BlockClick.class, run);
+    }
+
+    @Override
+    public void onMobKill(Consumer<MobKill> run) {
+        on(MobKill.class, run);
+    }
+
+    @Override
+    public void onMobDeath(Consumer<MobDeath> run) {
+        on(MobDeath.class, run);
+    }
+
+    @Override
+    public void onMobHit(Consumer<MobHit> run) {
+        on(MobHit.class, run);
+    }
+
+    @Override
+    public void onMobClick(Consumer<MobClick> run) {
+        on(MobClick.class, run);
+    }
+
+    @Override
+    public void onPlayerHurt(Consumer<PlayerHurt> run) {
+        on(PlayerHurt.class, run);
+    }
+
+    @Override
+    public void onPlayerDeath(Consumer<PlayerDeath> run) {
+        on(PlayerDeath.class, run);
+    }
+
+    @Override
+    public void onChat(Consumer<Chat> run) {
+        on(Chat.class, run);
+    }
+
+    @Override
+    public void onJoin(Consumer<PlayerEvent> run) {
+        join.add(run);
+    }
+
+    @Override
+    public void onLeave(Consumer<PlayerEvent> run) {
+        leave.add(run);
+    }
+
+    @Override
+    public void onRespawn(Consumer<PlayerEvent> run) {
+        respawn.add(run);
+    }
+
+    @Override
+    public void onTick(Runnable run) {
+        ticks.add(run);
+    }
+
+    private <E> void on(Class<E> type, Consumer<E> run) {
+        listeners.computeIfAbsent(type, t -> new CopyOnWriteArrayList<>()).add(run);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    <E> List<Consumer<E>> listeners(Class<E> type) {
+        return (List) listeners.getOrDefault(type, List.of());
+    }
+
+    @Override
+    public Task after(double seconds, Runnable run) {
+        return clock(seconds, false, run);
+    }
+
+    @Override
+    public Task every(double seconds, Runnable run) {
+        return clock(seconds, true, run);
+    }
+
+    private Task clock(double seconds, boolean again, Runnable run) {
+        Live.Clock clock = new Live.Clock(seconds, again, loaded, run);
+        clocks.add(clock);
+        return clock;
+    }
+
+    @Override
+    public World world(String name) {
+        return new Land(this, Live.level(name));
+    }
+
+    @Override
+    public List<Player> players() {
+        List<Player> all = new ArrayList<>();
+        for (var player : Live.server().getPlayerList().getPlayers()) all.add(new Person(this, player));
+        return all;
+    }
+
+    @Override
+    public void tell(String text) {
+        for (Player player : players()) player.tell(text);
+    }
+
+    @Override
+    public void run(String command) {
+        Live.command(command);
     }
 
     @Override

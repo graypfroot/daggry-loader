@@ -1,6 +1,7 @@
 package daggry.loader;
 
 import daggry.api.BlockUse;
+import daggry.api.Place;
 import daggry.api.Player;
 
 import net.minecraft.core.BlockPos;
@@ -107,12 +108,12 @@ final class Blocks {
             ModBlock block = this.block;
             if (block.use.isEmpty() || block.mod.off) return super.useWithoutItem(state, level, pos, player, hit);
             if (!level.isClientSide()) {
-                BlockUse event = new Use(block, new Person(block.mod, player));
+                BlockUse event = new Use(block, new Person(block.mod, player), Live.place(level, pos));
                 for (var run : block.use) block.mod.run("when " + block.id() + " was used", () -> run.accept(event));
             }
             return InteractionResult.SUCCESS;
         }
     }
 
-    private record Use(daggry.api.Block block, Player player) implements BlockUse {}
+    private record Use(daggry.api.Block block, Player player, Place place) implements BlockUse {}
 }

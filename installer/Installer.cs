@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Daggry Installer")]
 [assembly: AssemblyProduct("Daggry")]
-[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
 
 static class Installer
 {
@@ -116,11 +116,8 @@ static class Installer
     public static void Remove(string minecraft)
     {
         minecraft = Path.GetFullPath(minecraft);
-        foreach (string file in Lists(minecraft))
-        {
-            var list = Read(file);
-            if (((Dictionary<string, object>)list["profiles"]).Remove(Id)) Save(file, list);
-        }
+        foreach (var list in Lists(minecraft).ToDictionary(f => f, Read))
+            if (((Dictionary<string, object>)list.Value["profiles"]).Remove(Id)) Save(list.Key, list.Value);
         string version = Path.Combine(minecraft, "versions", Id);
         foreach (string file in new[] { Path.Combine(version, Id + ".json"), Path.Combine(version, Id + ".jar"), Path.Combine(minecraft, "libraries", "daggry", "daggry-loader.jar") })
             if (File.Exists(file)) File.Delete(file);

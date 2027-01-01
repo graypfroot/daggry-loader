@@ -30,8 +30,26 @@ final class Patcher implements ClassFileTransformer {
 
     private static final Map<String, List<Patch>> PATCHES = List.of(
         atStart("net/minecraft/client/Minecraft", "onGameLoadFinished", "(Lnet/minecraft/client/GameLoadCookie;)V", "started"),
-        swapCall("net/minecraft/server/level/ServerPlayerGameMode", "destroyBlock", "(Lnet/minecraft/core/BlockPos;)Z",
+        breaks("net/minecraft/server/level/ServerPlayerGameMode", "destroyBlock", "(Lnet/minecraft/core/BlockPos;)Z",
             "net/minecraft/world/level/block/Block", "playerWillDestroy", "blockBreak"),
+        answerIf("net/minecraft/server/level/ServerPlayerGameMode", "useItemOn",
+            "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;", "clicked"),
+        answerIf("net/minecraft/server/level/ServerPlayerGameMode", "useItem",
+            "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;", "used"),
+        answerIf("net/minecraft/world/entity/player/Player", "interactOn",
+            "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/InteractionResult;", "touched"),
+        swapCall("net/minecraft/world/item/BlockItem", "place", "(Lnet/minecraft/world/item/context/BlockPlaceContext;)Lnet/minecraft/world/InteractionResult;",
+            "net/minecraft/world/level/block/Block", "setPlacedBy", "placed"),
+        tell("net/minecraft/world/entity/LivingEntity", "die", "(Lnet/minecraft/world/damagesource/DamageSource;)V", "net/minecraft/world/entity/LivingEntity", "died"),
+        tell("net/minecraft/server/level/ServerPlayer", "die", "(Lnet/minecraft/world/damagesource/DamageSource;)V", "net/minecraft/world/entity/LivingEntity", "died"),
+        damage("net/minecraft/world/entity/LivingEntity", "hurtServer", "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z", "hurt"),
+        tellAfter("net/minecraft/server/players/PlayerList", "placeNewPlayer",
+            "(Lnet/minecraft/network/Connection;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/server/network/CommonListenerCookie;)V", "joined"),
+        tell("net/minecraft/server/players/PlayerList", "remove", "(Lnet/minecraft/server/level/ServerPlayer;)V", "net/minecraft/server/players/PlayerList", "left"),
+        tellReturn("net/minecraft/server/players/PlayerList", "respawn",
+            "(Lnet/minecraft/server/level/ServerPlayer;ZLnet/minecraft/world/entity/Entity$RemovalReason;)Lnet/minecraft/server/level/ServerPlayer;", "respawned"),
+        stopIf("net/minecraft/server/network/ServerGamePacketListenerImpl", "broadcastChatMessage", "(Lnet/minecraft/network/chat/PlayerChatMessage;)V", "said"),
+        atStart("net/minecraft/server/MinecraftServer", "tickServer", "(Ljava/util/function/BooleanSupplier;)V", "tick"),
         swapCall("net/minecraft/world/level/block/Blocks", "<clinit>", "()V",
             "net/minecraft/world/level/block/state/SolidDebugger", "runAndDump", "blocks"),
         atEnd("net/minecraft/world/item/Items", "<clinit>", "()V", "items", null),
@@ -63,6 +81,68 @@ final class Patcher implements ClassFileTransformer {
             for (int i = 0; i < type.parameterCount(); i++) code.loadLocal(TypeKind.from(type.parameterType(i)), code.parameterSlot(i));
             code.invokestatic(HOOKS, hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)).changeReturnType(ConstantDescs.CD_boolean))
                 .ifThen(CodeBuilder::return_);
+        });
+    }
+
+    private static CodeBuilder everything(CodeBuilder code, MethodTypeDesc type) {
+        code.aload(0);
+        for (int i = 0; i < type.parameterCount(); i++) code.loadLocal(TypeKind.from(type.parameterType(i)), code.parameterSlot(i));
+        return code;
+    }
+
+    private static Patch tell(String owner, String method, String desc, String as, String hook) {
+        MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
+        return first(owner, method, desc, code -> everything(code, type)
+            .invokestatic(HOOKS, hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(as)).changeReturnType(ConstantDescs.CD_void)));
+    }
+
+    private static Patch tellAfter(String owner, String method, String desc, String hook) {
+        MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
+        return new Patch(owner, method, desc, hit -> (code, element) -> {
+            if (element instanceof ReturnInstruction) {
+                everything(code, type).invokestatic(HOOKS, hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)));
+                hit.set(true);
+            }
+            code.with(element);
+        });
+    }
+
+    private static Patch tellReturn(String owner, String method, String desc, String hook) {
+        MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
+        return new Patch(owner, method, desc, hit -> (code, element) -> {
+            if (element instanceof ReturnInstruction) {
+                code.dup().iload(code.parameterSlot(1)).invokestatic(HOOKS, hook, MethodTypeDesc.of(ConstantDescs.CD_void, type.returnType(), type.parameterType(1)));
+                hit.set(true);
+            }
+            code.with(element);
+        });
+    }
+
+    private static Patch answerIf(String owner, String method, String desc, String hook) {
+        MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
+        return first(owner, method, desc, code -> everything(code, type)
+            .invokestatic(HOOKS, hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)))
+            .dup().ifThen(Opcode.IFNONNULL, CodeBuilder::areturn).pop());
+    }
+
+    private static Patch damage(String owner, String method, String desc, String hook) {
+        MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
+        return first(owner, method, desc, code -> {
+            int slot = code.parameterSlot(type.parameterCount() - 1);
+            everything(code, type).invokestatic(HOOKS, hook, type.insertParameterTypes(0, ClassDesc.ofInternalName(owner)).changeReturnType(ConstantDescs.CD_float))
+                .fstore(slot).fload(slot).fconst_0().fcmpg().ifThen(Opcode.IFLT, no -> no.iconst_0().ireturn());
+        });
+    }
+
+    private static Patch breaks(String owner, String method, String desc, String callOwner, String call, String hook) {
+        return new Patch(owner, method, desc, hit -> (code, element) -> {
+            if (element instanceof InvokeInstruction i && i.name().equalsString(call) && i.owner().asInternalName().equals(callOwner)) {
+                code.invokestatic(HOOKS, hook, i.typeSymbol().insertParameterTypes(0, i.owner().asSymbol()))
+                    .dup().ifThen(Opcode.IFNULL, no -> no.pop().iconst_0().ireturn());
+                hit.set(true);
+            } else {
+                code.with(element);
+            }
         });
     }
 

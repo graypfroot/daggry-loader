@@ -1,8 +1,5 @@
 package daggry.loader;
 
-import daggry.api.BlockBreak;
-import daggry.api.Player;
-
 import com.mojang.brigadier.CommandDispatcher;
 
 import net.minecraft.CrashReport;
@@ -13,10 +10,24 @@ import net.minecraft.client.gui.screens.worldselection.WorldOpenFlows;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.Connection;
+import net.minecraft.network.chat.PlayerChatMessage;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerPlayerGameMode;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.packs.PackResources;
 import net.minecraft.server.packs.PackType;
+import net.minecraft.server.players.PlayerList;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
@@ -24,6 +35,8 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.SolidDebugger;
 import net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -58,6 +71,7 @@ public final class Hooks {
     public static void worldLoaded(MinecraftServer server) {
         Worlds.remember(server.getWorldPath(Worlds.LIST));
         Saves.open(server);
+        Live.open(server);
     }
 
     public static void worldSaving() {
@@ -65,6 +79,7 @@ public final class Hooks {
     }
 
     public static void worldClosed() {
+        Live.close();
         Saves.close();
     }
 
@@ -115,31 +130,52 @@ public final class Hooks {
         }
     }
 
-    public static void mined(Block block, Level level, BlockPos pos, net.minecraft.world.entity.player.Player player) {
-        for (LoadedMod mod : Mods.all) {
-            BlockBreak event = null;
-            for (var run : mod.blockBreak) {
-                if (event == null) event = new Break(level, pos.immutable(), BuiltInRegistries.BLOCK.getKey(block).toString(), new Person(mod, player));
-                BlockBreak e = event;
-                mod.run("when " + e.block().id() + " was mined", () -> run.accept(e));
-            }
-        }
+    public static void tick() {
+        Events.tick();
     }
 
-    public static BlockState blockBreak(Block block, Level level, BlockPos pos, BlockState state, net.minecraft.world.entity.player.Player player) {
-        mined(block, level, pos, player);
-        return block.playerWillDestroy(level, pos, state, player);
+    public static void died(LivingEntity entity, DamageSource from) {
+        Events.died(entity, from);
     }
 
-    private record Break(Level level, BlockPos pos, String id, Player player) implements BlockBreak {
-        @Override
-        public daggry.api.Block block() {
-            return () -> id;
-        }
+    public static float hurt(LivingEntity entity, ServerLevel level, DamageSource from, float damage) {
+        return Events.hurt(entity, from, damage);
+    }
 
-        @Override
-        public void drop(String item, int count) {
-            Items.each(item, count, stack -> Block.popResource(level, pos, stack));
-        }
+    public static void joined(PlayerList list, Connection connection, ServerPlayer player, CommonListenerCookie cookie) {
+        Events.joined(player);
+    }
+
+    public static void left(PlayerList list, ServerPlayer player) {
+        Events.left(player);
+    }
+
+    public static void respawned(ServerPlayer player, boolean alive) {
+        if (!alive) Events.respawned(player);
+    }
+
+    public static boolean said(ServerGamePacketListenerImpl connection, PlayerChatMessage message) {
+        return Events.said(connection.player, message.signedContent());
+    }
+
+    public static void placed(Block block, Level level, BlockPos pos, BlockState state, LivingEntity by, ItemStack stack) {
+        block.setPlacedBy(level, pos, state, by, stack);
+        Events.placed(block, level, pos, by);
+    }
+
+    public static InteractionResult clicked(ServerPlayerGameMode mode, ServerPlayer player, Level level, ItemStack stack, InteractionHand hand, BlockHitResult hit) {
+        return Events.clicked(player, level, hand, hit) ? InteractionResult.FAIL : null;
+    }
+
+    public static InteractionResult used(ServerPlayerGameMode mode, ServerPlayer player, Level level, ItemStack stack, InteractionHand hand) {
+        return Events.used(player) ? InteractionResult.FAIL : null;
+    }
+
+    public static InteractionResult touched(Player player, Entity entity, InteractionHand hand, Vec3 where) {
+        return Events.touched(player, entity, hand) ? InteractionResult.FAIL : null;
+    }
+
+    public static BlockState blockBreak(Block block, Level level, BlockPos pos, BlockState state, Player player) {
+        return Events.mined(block, level, pos, player) ? null : block.playerWillDestroy(level, pos, state, player);
     }
 }

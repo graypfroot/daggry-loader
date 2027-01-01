@@ -17,6 +17,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -104,16 +105,11 @@ final class Reload {
             }
         }
         Minecraft game = Minecraft.getInstance();
-        CompletableFuture<CompletableFuture<?>> done = new CompletableFuture<>();
-        game.execute(() -> {
-            try {
-                for (Path file : sources) swap(file, compiled.get(file));
-                done.complete(refresh(game));
-            } catch (Throwable error) {
-                done.completeExceptionally(error);
-            }
-        });
-        done.get(60, TimeUnit.SECONDS).get(60, TimeUnit.SECONDS);
+        var server = game.getSingleplayerServer();
+        Executor on = server != null && server.isRunning() ? server : game;
+        CompletableFuture.runAsync(() -> {
+            for (Path file : sources) swap(file, compiled.get(file));
+        }, on).thenComposeAsync(done -> refresh(game), game).get(60, TimeUnit.SECONDS);
     }
 
     private static void swap(Path file, Path classes) {
@@ -156,7 +152,7 @@ final class Reload {
         }
     }
 
-    private static CompletableFuture<?> refresh(Minecraft game) {
+    private static CompletableFuture<Void> refresh(Minecraft game) {
         List<CompletableFuture<?>> waiting = new ArrayList<>();
         String newData = data(), newPictures = pictures();
         var server = game.getSingleplayerServer();

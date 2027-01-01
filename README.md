@@ -9,7 +9,7 @@ loads minecraft mods made with [daggry-api](https://github.com/graypfroot/daggry
 - a broken mod gets turned off and named, the rest keeps going
 - if minecraft crashes you go back to the menu instead of the desktop
 - warns you before opening a world with missing mods
-- about 110 KB, no dependencies
+- about 150 KB, no dependencies
 
 java edition 26.4.1 and singleplayer only for now.
 

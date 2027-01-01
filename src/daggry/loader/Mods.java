@@ -28,6 +28,7 @@ import javax.tools.Diagnostic;
 import javax.tools.DiagnosticCollector;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
+import javax.tools.StandardJavaFileManager;
 import javax.tools.ToolProvider;
 
 final class Mods {
@@ -36,6 +37,7 @@ final class Mods {
     static Path dir;
     static Map<Path, String> seen = Map.of();
     private static Path cache;
+    private static final ThreadLocal<StandardJavaFileManager> MANAGER = ThreadLocal.withInitial(() -> ToolProvider.getSystemJavaCompiler().getStandardFileManager(null, null, null));
     private static final Set<Path> used = ConcurrentHashMap.newKeySet();
     private static final Pattern ID = Pattern.compile("@Mod\\s*\\(\\s*\"([^\"]+)\"");
 
@@ -51,9 +53,19 @@ final class Mods {
             Log.bad("couldn't read " + dir, error);
             return;
         }
+        Map<Path, Throwable> broken = new ConcurrentHashMap<>();
+        Map<Path, Path> compiled = new ConcurrentHashMap<>();
+        files.parallelStream().forEach(file -> {
+            try {
+                compiled.put(file, compile(file));
+            } catch (Throwable error) {
+                broken.put(file, error);
+            }
+        });
         for (Path file : files) {
             try {
-                for (LoadedMod mod : read(file, compile(file))) {
+                if (broken.containsKey(file)) throw broken.get(file);
+                for (LoadedMod mod : read(file, compiled.get(file))) {
                     all.add(mod);
                     Log.say("loaded " + mod.id);
                 }
@@ -129,9 +141,10 @@ final class Mods {
         if (javac == null) throw new Broken("this java has no compiler, use the one minecraft comes with");
         Files.createDirectories(out);
         DiagnosticCollector<JavaFileObject> errors = new DiagnosticCollector<>();
-        boolean ok = javac.getTask(null, null, errors,
+        StandardJavaFileManager manager = MANAGER.get();
+        boolean ok = javac.getTask(null, manager, errors,
             List.of("-d", out.toString(), "-cp", classpath, "-proc:none", "-g", "-encoding", "UTF-8"),
-            null, javac.getStandardFileManager(null, null, null).getJavaFileObjects(file)).call();
+            null, manager.getJavaFileObjects(file)).call();
         if (!ok) {
             StringBuilder text = new StringBuilder("doesn't compile");
             for (var e : errors.getDiagnostics())
