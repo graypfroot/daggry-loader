@@ -36,6 +36,20 @@ class Build {
         agent.getMainAttributes().putValue("Premain-Class", "daggry.loader.Agent");
         jar(out.resolve("daggry-loader.jar"), agent, apiOut, loaderOut);
         System.out.println("daggry-loader.jar, " + Files.size(out.resolve("daggry-loader.jar")) / 1024 + " KB");
+        installer(here.resolve("installer"), out);
+    }
+
+    static void installer(Path from, Path out) throws Exception {
+        if (System.getenv("WINDIR") == null) return;
+        Path csc = Path.of(System.getenv("WINDIR"), "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+        if (!Files.exists(csc)) return;
+        Path exe = out.resolve("daggry-installer.exe");
+        List<String> command = new ArrayList<>(List.of(csc.toString(), "/nologo", "/target:winexe", "/optimize", "/out:" + exe,
+            "/win32icon:" + from.resolve("icon.ico"), "/resource:" + out.resolve("daggry-loader.jar") + ",daggry-loader.jar"));
+        for (String dll : List.of("System", "System.Core", "System.Drawing", "System.Windows.Forms", "System.Web.Extensions")) command.add("/r:" + dll + ".dll");
+        command.add(from.resolve("Installer.cs").toString());
+        if (new ProcessBuilder(command).inheritIO().start().waitFor() != 0) System.exit(1);
+        System.out.println("daggry-installer.exe, " + Files.size(exe) / 1024 + " KB");
     }
 
     static Path gameDir() {

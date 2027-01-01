@@ -42,8 +42,12 @@ public final class Hooks {
         Reload.watch();
     }
 
-    public static void blocks(Runnable next) {
+    public static void blocks() {
         Blocks.register();
+    }
+
+    public static void blocks(Runnable next) {
+        blocks();
         SolidDebugger.runAndDump(next);
     }
 
@@ -111,7 +115,7 @@ public final class Hooks {
         }
     }
 
-    public static BlockState blockBreak(Block block, Level level, BlockPos pos, BlockState state, net.minecraft.world.entity.player.Player player) {
+    public static void mined(Block block, Level level, BlockPos pos, net.minecraft.world.entity.player.Player player) {
         for (LoadedMod mod : Mods.all) {
             BlockBreak event = null;
             for (var run : mod.blockBreak) {
@@ -120,6 +124,10 @@ public final class Hooks {
                 mod.run("when " + e.block().id() + " was mined", () -> run.accept(e));
             }
         }
+    }
+
+    public static BlockState blockBreak(Block block, Level level, BlockPos pos, BlockState state, net.minecraft.world.entity.player.Player player) {
+        mined(block, level, pos, player);
         return block.playerWillDestroy(level, pos, state, player);
     }
 

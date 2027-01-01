@@ -2,6 +2,8 @@
 
 loads minecraft mods made with [daggry-api](https://github.com/graypfroot/daggry-api). its own loader, not based on fabric or forge, so their mods don't run on it.
 
+**Looking for compatibility with fabric mods?** check out [dagbric](https://github.com/graypfroot/dagbric).
+
 - mods are plain `.java` files, it compiles them when the game starts
 - save a mod while playing and the new code is in
 - a broken mod gets turned off and named, the rest keeps going
@@ -10,6 +12,12 @@ loads minecraft mods made with [daggry-api](https://github.com/graypfroot/daggry
 - about 110 KB, no dependencies
 
 java edition 26.4.1 and singleplayer only for now.
+
+## install
+
+on windows, get [daggry-installer.exe](https://github.com/graypfroot/daggry-loader/releases/latest), close the minecraft launcher and press install. then pick daggry in the launcher. mods go in `.minecraft/daggry/mods`.
+
+windows might warn you about it because it isn't signed. if you'd rather not run it, or you're on mac or linux, [do it by hand](https://github.com/graypfroot/daggry-api/blob/main/docs/getting-started.md#install-it-by-hand).
 
 ## build
 
@@ -22,6 +30,6 @@ cd daggry-loader
 java Build.java
 ```
 
-then put `-javaagent:` and the path to `build/daggry-loader.jar` in the jvm arguments of your installation. [the docs](https://github.com/graypfroot/daggry-api/blob/main/docs/getting-started.md) go through it step by step.
+you get `daggry-loader.jar` in `build`, and on windows the installer too.
 
 Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
