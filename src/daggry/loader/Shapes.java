@@ -5,15 +5,20 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 final class Shapes {
     private static final List<String> PULLING = List.of("_pulling_0", "_pulling_1", "_pulling_2");
+    private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
 
     final Map<String, JsonObject> files = new TreeMap<>();
     final Map<String, Path> pictures = new TreeMap<>();
@@ -35,13 +40,26 @@ final class Shapes {
         return item.texture.resolveSibling((dot < 0 ? name : name.substring(0, dot)) + state + ".png");
     }
 
+    static void check(String id, Path file, Consumer<String> tell) {
+        try (InputStream in = Files.newInputStream(file)) {
+            if (!Arrays.equals(in.readNBytes(PNG.length), PNG)) tell.accept(id + ": " + file + " isn't a real png, most minecraft versions can't show it. open it and save it as png");
+        } catch (IOException error) {
+            tell.accept(id + ": couldn't read " + file + ", " + error.getMessage());
+        }
+    }
+
+    private void picture(ModItem item, String path, Path file) {
+        check(item.id(), file, text -> Log.bad(text, null));
+        pictures.put(path, file);
+    }
+
     void item(ModItem item) {
         String ours = "item/" + item.path, full = item.mod.id + ":" + ours;
         String like = item.like() == null ? null : item.like().substring(10), same = "minecraft:item/" + like;
         JsonObject old = like == null ? null : vanilla.apply("models/item/" + like + ".json");
         boolean drawn = Files.isRegularFile(item.texture);
         String texture = drawn ? full : layer(old);
-        if (drawn) pictures.put(ours, item.texture);
+        if (drawn) picture(item, ours, item.texture);
         else Log.bad(item.id() + " has no picture, looked for " + item.texture + (texture == null ? "" : ". it looks like " + like + " for now"), null);
 
         List<String> states = drawn ? states(item).stream().filter(state -> Files.isRegularFile(picture(item, state))).toList() : List.of();
@@ -67,7 +85,7 @@ final class Shapes {
             child.addProperty("parent", full);
             child.add("textures", layer0(full + state));
             files.put("models/" + ours + state, child);
-            pictures.put(ours + state, picture(item, state));
+            picture(item, ours + state, picture(item, state));
         }
     }
 

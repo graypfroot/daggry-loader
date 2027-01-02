@@ -9,6 +9,7 @@ import daggry.api.PlacedBlock;
 import daggry.api.Player;
 import daggry.api.World;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -16,11 +17,14 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
 import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -31,32 +35,47 @@ import net.minecraft.world.level.block.piston.PistonMovingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 final class Spots {
-    private static final int GRACE = 5, FALL = 2, ALONE = 1 | 2 | 32;
-    private static final double LOW = 0.2, NEAR = 4;
+    private static final int GRACE = 5, FALL = 2, ALONE = 1 | 2 | 32, REACH = 4, LYING = 300, LOOK = 20, AGAIN = 100;
+    private static final double LOW = 0.2, NEAR = 4, FAR = 1e7;
     private static final Map<LevelChunk, Spots> all = new WeakHashMap<>();
     private static final Map<LevelChunk, Boolean> started = new WeakHashMap<>();
+    private static final Set<LevelChunk> full = Collections.newSetFromMap(new WeakHashMap<>()), crowded = Collections.newSetFromMap(new WeakHashMap<>()), dark = Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Map<LevelChunkSection, byte[]> early = new WeakHashMap<>();
     private static final Map<ServerLevel, List<Runnable>> later = new WeakHashMap<>();
     private static final Map<Touch, Stay> staying = new HashMap<>();
     private static final Set<Touch> touched = new HashSet<>();
+    private static boolean told;
 
     private final Long2ObjectOpenHashMap<Clock> clocks = new Long2ObjectOpenHashMap<>();
     private final Map<BlockPos, JsonObject> saved = new HashMap<>();
+    private final Map<BlockPos, Inside> boxes = new HashMap<>();
+    private final List<Lost> lost = new ArrayList<>();
     private final Map<BlockPos, Waiting> waiting = new HashMap<>();
     private final Map<BlockPos, Moving> moving = new HashMap<>();
+
+    private record Inside(String is, Box box) {}
+
+    private record Lost(BlockPos at, JsonObject saved) {}
 
     private record Clock(Block real, int since) {}
 
@@ -82,8 +101,13 @@ final class Spots {
     static void clear() {
         synchronized (all) {
             all.clear();
+            early.clear();
         }
         started.clear();
+        full.clear();
+        crowded.clear();
+        dark.clear();
+        told = false;
         later.clear();
         staying.clear();
         touched.clear();
@@ -91,6 +115,8 @@ final class Spots {
 
     private static Spots in(LevelChunk chunk, boolean make) {
         synchronized (all) {
+            byte[] bytes = early.isEmpty() ? null : early.remove(chunk.getSection(0));
+            if (bytes != null) load(chunk, bytes);
             return make ? all.computeIfAbsent(chunk, c -> new Spots()) : all.get(chunk);
         }
     }
@@ -115,11 +141,188 @@ final class Spots {
         if (spots == null || block == null || chunk.getBlockState(at).getBlock() != real) return null;
         JsonObject found = spots.saved.get(at);
         if (found != null && found.get("is").getAsString().equals(block.id())) return found;
-        if (!make) return null;
+        return make ? spots.make(at.immutable(), block.id()) : null;
+    }
+
+    private static JsonObject entry(String is) {
         JsonObject made = new JsonObject();
-        made.addProperty("is", block.id());
-        spots.saved.put(at.immutable(), made);
+        made.addProperty("is", is);
         return made;
+    }
+
+    private JsonObject make(BlockPos at, String is) {
+        JsonObject made = entry(is);
+        JsonObject before = saved.put(at, made);
+        if (before != null && before.has("slots")) lost.add(new Lost(at, before));
+        return made;
+    }
+
+    static Box box(ServerLevel level, BlockPos spot) {
+        LevelChunk chunk = level.getChunkAt(spot);
+        BlockState state = chunk.getBlockState(spot);
+        ModBlock block = Body.block(state);
+        BlockPos at = Body.upper(state) ? spot.below() : spot.immutable();
+        if (block == null || block.inside == null || chunk.getBlockState(at).getBlock() != state.getBlock()) return null;
+        Spots spots = in(chunk, true);
+        Inside now = spots.boxes.get(at);
+        if (now != null && now.box.look == block.inside && now.is.equals(block.id())) return now.box;
+        if (now != null) spots.store(at, now, true);
+        JsonObject saved = saved(level, at, state.getBlock(), false);
+        Box made = new Box(block.inside.slots(), block.inside, saved == null ? null : saved.getAsJsonObject("slots"), () -> {
+            Bits.unsaved(level.getChunkAt(at));
+            level.updateNeighbourForOutputSignal(at, state.getBlock());
+        });
+        made.now = () -> level.isLoaded(at) ? box(level, at) : null;
+        spots.boxes.put(at, new Inside(block.id(), made));
+        if (made.dirty) Bits.unsaved(chunk);
+        return made;
+    }
+
+    private void store(BlockPos at, Inside full, boolean gone) {
+        if (full.box.dirty) {
+            JsonObject now = saved.get(at), slots = full.box.save();
+            boolean other = now != null && !now.get("is").getAsString().equals(full.is);
+            JsonObject to = other ? entry(full.is) : now == null ? make(at, full.is) : now;
+            if (slots == null) to.remove("slots");
+            else to.add("slots", slots);
+            if (!other && to.size() == 1) saved.remove(at);
+            if (other && slots != null) lost.add(new Lost(at, to));
+        }
+        if (!gone) return;
+        full.box.close();
+        boxes.remove(at);
+    }
+
+    static void spill(ServerLevel level, BlockPos at, String is, Box box) {
+        spill(level, new Lost(at, entry(is)), box);
+        Bits.unsaved(level.getChunkAt(at));
+    }
+
+    private static void spill(ServerLevel level, Lost one, Box box) {
+        for (ItemStack stack : box.empty()) level.addFreshEntity(item(level, one.at, stack));
+        JsonObject rest = box.save();
+        if (rest == null) return;
+        Box.tell();
+        one.saved.add("slots", rest);
+        in(level.getChunkAt(one.at), true).lost.add(one);
+    }
+
+    private static Box box(Lost one) {
+        return new Box(0, null, one.saved.getAsJsonObject("slots"), () -> {});
+    }
+
+    private static ItemEntity item(ServerLevel level, BlockPos at, ItemStack stack) {
+        return new ItemEntity(level, at.getX() + 0.5, at.getY() + 0.5, at.getZ() + 0.5, stack);
+    }
+
+    private static int hang(ServerLevel level, Lost one) {
+        Box box = box(one);
+        BlockPos at = one.at;
+        while (!level.getBlockState(at).getCollisionShape(level, at).isEmpty()) at = at.above();
+        List<ItemStack> all = box.empty();
+        for (ItemStack stack : all) {
+            ItemEntity item = item(level, at, stack);
+            item.setDeltaMovement(Vec3.ZERO);
+            item.setNoGravity(true);
+            item.setUnlimitedLifetime();
+            Bits.keep(item);
+            level.addFreshEntity(item);
+            one.saved.addProperty("fell", item.getUUID().toString());
+        }
+        level.getChunkSource().getLightEngine().checkBlock(one.at);
+        JsonObject rest = box.save();
+        if (!all.isEmpty() && rest != null) one.saved.add("rest", rest);
+        return all.size();
+    }
+
+    private boolean emptied(Lost one) {
+        if (one.saved.remove("fell") == null) return false;
+        JsonElement rest = one.saved.remove("rest");
+        lost.remove(one);
+        if (rest == null) return true;
+        Box.tell();
+        one.saved.add("slots", rest);
+        lost.add(one);
+        return false;
+    }
+
+    private static JsonObject left(JsonObject saved) {
+        if (!Bits.exists("block", saved.get("is").getAsString())) saved.addProperty("gone", true);
+        return saved;
+    }
+
+    private boolean back(ServerLevel level, Lost one) {
+        String is = one.saved.get("is").getAsString();
+        if (!one.saved.has("gone") || !Bits.exists("block", is) || !level.getBlockState(one.at).isAir()) return false;
+        BlockState state = Bits.block(is).defaultBlockState();
+        if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)) return false;
+        one.saved.remove("gone");
+        saved.put(one.at, one.saved);
+        if (level.setBlock(one.at, state, 3)) return true;
+        saved.remove(one.at);
+        return false;
+    }
+
+    private boolean drop(ServerLevel level, LevelChunk chunk) {
+        int x = chunk.getPos().getMinBlockX(), z = chunk.getPos().getMinBlockZ(), fell = 0, waits = 0;
+        int lying = level.getEntitiesOfClass(ItemEntity.class, new AABB(x, -FAR, z, x + 16, FAR, z + 16)).size();
+        BlockPos next = null;
+        for (Lost one : List.copyOf(lost)) {
+            if (one.saved.has("fell") && level.getEntity(UUID.fromString(one.saved.get("fell").getAsString())) != null) {
+                Bits.unsaved(chunk);
+                if (emptied(one)) continue;
+            }
+            one.saved.remove("fell");
+            one.saved.remove("rest");
+            if (back(level, one)) lost.remove(one);
+            else if (waits == 0 && (lying + fell == 0 || lying + fell + Box.stacks(one.saved.getAsJsonObject("slots")) <= LYING)) {
+                int all = hang(level, one);
+                fell += all;
+                if (all == 0 && lost.remove(one)) lost.add(one);
+            } else if (waits++ == 0) next = one.at;
+        }
+        if (waits > 0) crowded.add(chunk);
+        if (waits > 0 && !told) Log.say("the items of " + waits + " more blocks wait at " + key(next) + ", too much is there already. pick some up, then more comes");
+        told |= waits > 0;
+        if (fell > 0) Bits.unsaved(chunk);
+        return fell > 0;
+    }
+
+    private static void drop(ServerLevel level) {
+        int time = level.getServer().getTickCount();
+        if (time % LOOK != 0) return;
+        for (LevelChunk chunk : List.copyOf(dark)) {
+            if (chunk.getLevel() != level) continue;
+            dark.remove(chunk);
+            var light = new ClientboundLightUpdatePacket(chunk.getPos(), level.getLightEngine(), null, null);
+            level.getChunkSource().chunkMap.getPlayers(chunk.getPos(), false).forEach(player -> player.connection.send(light));
+        }
+        if (time % AGAIN == 0) {
+            full.addAll(crowded);
+            crowded.clear();
+        }
+        List<LevelChunk> done = new ArrayList<>();
+        for (LevelChunk chunk : List.copyOf(full)) {
+            if (chunk.getLevel() != level) continue;
+            boolean here = chunk.getFullStatus().isOrAfter(FullChunkStatus.FULL);
+            if (here && (level.noSave || !Bits.settled(level, chunk))) continue;
+            full.remove(chunk);
+            if (here && in(chunk, true).drop(level, chunk)) done.add(chunk);
+        }
+        if (done.isEmpty()) return;
+        dark.addAll(done);
+        level.getServer().saveEverything(true, true, false);
+        for (LevelChunk chunk : done) {
+            Spots spots = in(chunk, true);
+            List.copyOf(spots.lost).forEach(spots::emptied);
+            Bits.unsaved(chunk);
+        }
+        level.getChunkSource().save(true);
+    }
+
+    private static boolean fits(BlockState state, JsonObject saved) {
+        ModBlock block = Body.block(state);
+        return state.getBlock() == Blocks.MOVING_PISTON || block != null && saved.get("is").getAsString().equals(block.id());
     }
 
     static void changed(LevelChunk chunk, BlockPos spot, BlockState before, BlockState now, boolean moved) {
@@ -129,7 +332,10 @@ final class Spots {
         Moving carried = pushed == null ? null : pushed.moving.remove(spot);
         boolean lost = carried != null && carried.state.getBlock() != now.getBlock();
         BlockState old = lost ? carried.state : before;
-        if (pushed != null && carried == null && Body.of(now) == null) pushed.saved.remove(spot);
+        if (pushed != null && carried == null && Body.of(now) == null && pushed.saved.containsKey(spot)) {
+            Lost left = new Lost(spot.immutable(), pushed.saved.remove(spot));
+            if (left.saved.has("slots")) spill(level, left, box(left));
+        }
         Body gone = Body.of(old), here = Body.of(now);
         if (gone == null && here == null) return;
         BlockPos at = spot.immutable();
@@ -140,14 +346,19 @@ final class Spots {
                 spots.clocks.remove(at.asLong());
                 Waiting queued = spots.waiting.remove(at);
                 if (queued != null) queued.gone = true;
+                Inside full = spots.boxes.get(at);
+                if (full != null) spots.store(at, full, true);
                 had = spots.saved.remove(at);
             }
             if (had != null) Bits.unsaved(chunk);
             ModBlock block = gone.block;
-            if (!moved && !block.remove.isEmpty()) {
-                JsonObject left = had == null ? new JsonObject() : had;
-                later(level, () -> fire(block, "was removed", block.remove, new Act(new Spot(block.mod, level, at, old, left), place(level, at, old), new Land(block.mod, level))));
-            }
+            Spot was = new Spot(block.mod, level, at, old, had == null ? new JsonObject() : had);
+            if (!moved && !block.remove.isEmpty()) later(level, () -> {
+                fire(block, "was removed", block.remove, new Act(was, place(level, at, old), new Land(block.mod, level)));
+                was.spill();
+            });
+            else was.spill();
+            if (block.inside != null) level.updateNeighbourForOutputSignal(at, old.getBlock());
         }
         if (here != null && !Body.upper(now)) {
             ModBlock block = here.block;
@@ -242,6 +453,8 @@ final class Spots {
         BlockPos to = piston.getBlockPos().immutable(), from = to.relative(piston.getMovementDirection().getOpposite());
         LevelChunk before = level.getChunkAt(from), after = level.getChunkAt(to);
         Spots spots = in(before, false);
+        Inside full = spots == null ? null : spots.boxes.get(from);
+        if (full != null) spots.store(from, full, true);
         in(after, true).moving.put(to, new Moving(piston.getMovedState(), spots == null ? null : spots.clocks.get(from.asLong()), (int) level.getGameTime()));
         JsonObject had = spots == null ? null : spots.saved.remove(from);
         if (had == null) return;
@@ -252,10 +465,16 @@ final class Spots {
 
     static boolean used(BlockState state, Level world, BlockPos at, net.minecraft.world.entity.player.Player by) {
         ModBlock block = Body.block(state);
-        if (block == null || block.use.isEmpty() || block.mod.off(world)) return false;
+        boolean runs = block != null && !block.use.isEmpty() && !block.mod.off(world);
+        if (!runs && (block == null || block.inside == null)) return false;
         if (!(world instanceof ServerLevel level)) return true;
         BlockPos base = Body.upper(state) && level.getBlockState(at.below()).getBlock() == state.getBlock() ? at.below() : at;
-        fire(block, "was used", block.use, new Use(new Spot(block.mod, level, at, state, null), place(level, base, state), new Land(block.mod, level), new Person(block.mod, by)));
+        var open = by.containerMenu;
+        Object window = Windows.now(by.getUUID());
+        if (runs) fire(block, "was used", block.use, new Use(new Spot(block.mod, level, at, state, null), place(level, base, state), new Land(block.mod, level), new Person(block.mod, by)));
+        if (block.inside == null || by.containerMenu != open || Windows.now(by.getUUID()) != window) return true;
+        Supplier<Box> box = () -> by.level() == level && by.getEyePosition().distanceTo(Vec3.atCenterOf(base)) <= Bits.blockReach((ServerPlayer) by) + REACH ? box(level, base) : null;
+        Opened.open((ServerPlayer) by, block.inside, box);
         return true;
     }
 
@@ -287,6 +506,12 @@ final class Spots {
         scan(chunk);
         Spots spots = in(chunk, false);
         if (spots == null || !(chunk.getLevel() instanceof ServerLevel level)) return;
+        if (!again) for (var one : List.copyOf(spots.saved.entrySet())) {
+            if (!one.getValue().has("slots") || fits(chunk.getBlockState(one.getKey()), one.getValue())) continue;
+            spots.saved.remove(one.getKey());
+            spots.lost.add(new Lost(one.getKey(), left(one.getValue())));
+        }
+        if (!again && !spots.lost.isEmpty()) full.add(chunk);
         spots.saved.forEach((at, saved) -> {
             boolean failed = again && saved.has("failed");
             if (failed || saved.has("missed")) later(level, () -> {
@@ -329,6 +554,7 @@ final class Spots {
             fire(due.block, "did something", List.of(due.run), new Act(new Spot(due.block.mod, level, due.at, now, null), place(level, due.at, now), new Land(due.block.mod, level)));
         }
         steps(level);
+        drop(level);
         finish(level);
     }
 
@@ -394,25 +620,44 @@ final class Spots {
 
     static byte[] save(LevelChunk chunk) {
         Spots spots = in(chunk, false);
-        if (spots == null || spots.saved.isEmpty()) return null;
+        if (spots == null) return null;
+        List.copyOf(spots.boxes.entrySet()).forEach(full -> spots.store(full.getKey(), full.getValue(), false));
         JsonObject out = new JsonObject();
+        for (Lost one : spots.lost) out.add(key(one.at) + " " + out.size(), one.saved);
         spots.saved.forEach((at, saved) -> {
-            BlockState state = chunk.getBlockState(at);
-            ModBlock block = Body.block(state);
-            if (state.getBlock() == Blocks.MOVING_PISTON || block != null && saved.get("is").getAsString().equals(block.id())) out.add(at.getX() + " " + at.getY() + " " + at.getZ(), saved);
+            boolean fits = fits(chunk.getBlockState(at), saved);
+            if (fits || saved.has("slots")) out.add(key(at) + (fits ? "" : " " + out.size()), fits ? saved : left(saved));
         });
         return out.size() == 0 ? null : out.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    static void load(LevelChunk chunk, byte[] bytes) {
+    private static String key(BlockPos at) {
+        return at.getX() + " " + at.getY() + " " + at.getZ();
+    }
+
+    static byte[] early(ChunkAccess chunk) {
+        synchronized (all) {
+            return early.get(chunk.getSection(0));
+        }
+    }
+
+    static void load(ChunkAccess made, byte[] bytes) {
         if (bytes.length == 0) return;
+        if (!(made instanceof LevelChunk chunk)) {
+            synchronized (all) {
+                early.put(made.getSection(0), bytes);
+            }
+            return;
+        }
         try {
             Spots spots = in(chunk, true);
             for (var one : JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject().entrySet()) {
                 String[] at = one.getKey().split(" ");
                 JsonObject saved = one.getValue().getAsJsonObject();
                 saved.get("is").getAsString();
-                spots.saved.put(new BlockPos(Integer.parseInt(at[0]), Integer.parseInt(at[1]), Integer.parseInt(at[2])), saved);
+                BlockPos spot = new BlockPos(Integer.parseInt(at[0]), Integer.parseInt(at[1]), Integer.parseInt(at[2]));
+                if (at.length > 3) spots.lost.add(new Lost(spot, saved));
+                else spots.saved.put(spot, saved);
             }
         } catch (RuntimeException broken) {
             Log.bad("couldn't read what blocks saved in the chunk at " + chunk.getPos(), broken);

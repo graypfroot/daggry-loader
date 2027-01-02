@@ -1,9 +1,9 @@
 package daggry.loader;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +13,7 @@ import java.util.TreeSet;
 
 final class Worlds {
     private static final int SHOWN = 3;
+    private static final List<String> KINDS = List.of("block", "item", "enchantment", "mob");
 
     private static Set<String> made() {
         Set<String> made = new TreeSet<>();
@@ -28,11 +29,10 @@ final class Worlds {
         try {
             if (made.isEmpty()) {
                 Files.deleteIfExists(list);
+                Files.deleteIfExists(Disk.next(list));
                 return;
             }
-            Path next = list.resolveSibling("daggry.txt.new");
-            Files.write(next, made);
-            Files.move(next, list, StandardCopyOption.REPLACE_EXISTING);
+            Disk.save(list, (String.join("\n", made) + "\n").getBytes(StandardCharsets.UTF_8));
         } catch (IOException error) {
             Log.bad("couldn't save which mods this world uses", error);
         }
@@ -40,14 +40,16 @@ final class Worlds {
 
     static Map<String, int[]> missing(Path list) {
         Map<String, int[]> missing = new TreeMap<>();
-        if (!Files.isRegularFile(list)) return missing;
         try {
-            Set<String> gone = new TreeSet<>(Files.readAllLines(list));
+            if (!Files.exists(list) && Files.exists(Disk.next(list))) Disk.move(Disk.next(list), list);
+            if (!Files.isRegularFile(list)) return missing;
+            Set<String> gone = new TreeSet<>(Disk.read(list).lines().toList());
             gone.removeAll(made());
             for (String line : gone) {
                 int space = line.indexOf(' '), colon = line.indexOf(':');
-                if (space < 0 || colon < space) continue;
-                missing.computeIfAbsent(line.substring(space + 1, colon), mod -> new int[2])[line.startsWith("block ") ? 0 : 1]++;
+                int kind = KINDS.indexOf(line.substring(0, Math.max(0, space)));
+                if (kind < 0 || colon < space) continue;
+                missing.computeIfAbsent(line.substring(space + 1, colon), mod -> new int[KINDS.size()])[kind]++;
             }
         } catch (IOException error) {
             Log.bad("couldn't read which mods this world uses", error);
@@ -56,7 +58,20 @@ final class Worlds {
     }
 
     static String text(Map<String, int[]> missing) {
-        return text(missing, SHOWN) + "\nIf you open it, their blocks turn into air and their items are deleted.";
+        return text(missing, SHOWN) + "\nIf you open it, " + lost(missing) + ".";
+    }
+
+    static boolean safe(Map<String, int[]> missing) {
+        return missing.values().stream().allMatch(counts -> counts[0] + counts[1] + counts[2] == 0);
+    }
+
+    private static String lost(Map<String, int[]> missing) {
+        List<String> what = List.of("their blocks turn into air", "their items are deleted", "their enchantments come off", "their mobs wait until the mod is back"), lost = new ArrayList<>();
+        for (int i = 0; i < KINDS.size(); i++) {
+            int kind = i;
+            if (missing.values().stream().anyMatch(counts -> counts[kind] > 0)) lost.add(what.get(i));
+        }
+        return ModBlock.list(lost);
     }
 
     private static String text(Map<String, int[]> missing, int most) {
@@ -69,11 +84,11 @@ final class Worlds {
             }
             left--;
             List<String> lost = new ArrayList<>();
-            count(lost, mod.getValue()[0], "block");
-            count(lost, mod.getValue()[1], "item");
+            for (int i = 0; i < KINDS.size(); i++) count(lost, mod.getValue()[i], KINDS.get(i));
             text.append(mod.getKey()).append(": ").append(String.join(", ", lost)).append('\n');
             String why = Mods.failed.get(mod.getKey());
             if (why != null) text.append(why).append('\n');
+            else if (Mods.byId(mod.getKey()) != null && !Choices.early(Mods.byId(mod.getKey())).isEmpty()) text.append("maybe they're turned off in ").append(mod.getKey()).append(".txt\n");
         }
         return text.toString();
     }
@@ -84,12 +99,12 @@ final class Worlds {
 
     static boolean refuse(Path list) {
         Map<String, int[]> missing = missing(list);
-        if (missing.isEmpty() && (!Files.exists(list) || Files.isReadable(list))) return false;
+        if (safe(missing) && (!Files.exists(list) || Files.isReadable(list))) return false;
         StringBuilder text = new StringBuilder("the server didn't start, because this world uses mods that are missing now:\n");
         for (String line : text(missing, Integer.MAX_VALUE).split("\n")) text.append("  ").append(line).append('\n');
         text.append("put the mods back, or fix their errors, and start again.\n");
         text.append("to start without them, copy the world folder first and then delete ").append(list).append(".\n");
-        text.append("their blocks turn into air and their items are deleted, and that can't be undone.");
+        text.append("" + lost(missing) + ". that can't be undone.");
         Log.bad(text.toString(), null);
         return true;
     }

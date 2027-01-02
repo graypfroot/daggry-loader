@@ -21,6 +21,7 @@ final class ServerSide extends Side {
         Language.inject(new Names(Language.getInstance()));
         Log.say(Mods.all.size() + " mods");
         if (!Errors.none()) Log.bad(Errors.title() + "\n" + Errors.text(), null);
+        for (LoadedMod mod : Mods.all) Noises.blocks(mod);
         for (LoadedMod mod : Mods.all) for (Runnable run : mod.start) mod.run("while the server was starting", run);
         Reload.watch();
     }

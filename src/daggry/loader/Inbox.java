@@ -66,6 +66,8 @@ final class Inbox {
         if (part.length == 4 && part[0].equals("key") && pressed.merge(player.getUUID() + part[1] + "/" + part[2], 1, Integer::sum) <= MOST_PRESSES) {
             turn(player, part[3]);
             Presses.run(player, part[1], part[2]);
+        } else if (part.length == 4 && part[0].equals("window")) {
+            Windows.answered(player, part[1], part[2], () -> Windows.unpack(part[3]));
         } else if (part.length == 5 && part[0].equals("msg")) {
             turn(player, part[3]);
             read(player, part[1], part[2], part[4]);

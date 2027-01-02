@@ -33,6 +33,7 @@ final class Blocks {
 
     static void swap(ModBlock block) {
         byId.get(block.id()).block = block;
+        sound(block);
     }
 
     static void register() {
@@ -94,11 +95,8 @@ final class Blocks {
         int light = like == null ? 0 : like.defaultBlockState().getLightEmission();
         to.lightLevel(state -> block.glow(Body.state(state), light));
         if (block.get("tool level") != null) to.requiresCorrectToolForDrops();
-        if (block.get("sound") != null) {
-            var found = sound(block.get("sound"));
-            if (found == null) Log.bad(block.id() + ": no sound called " + block.get("sound"), null);
-            else to.sound(sound = found);
-        }
+        var own = sound(block);
+        if (own != null) to.sound(sound = own);
         to.isRedstoneConductor((state, level, at) -> !body.block.powers() && state.isCollisionShapeFullBlock(level, at));
         if (body.clear) to.noOcclusion().isValidSpawn((state, level, at, mob) -> false).isRedstoneConductor((state, level, at) -> false).isSuffocating((state, level, at) -> false).isViewBlocking((state, level, at, box) -> false);
         if (block.has("walkThrough")) {
@@ -146,6 +144,14 @@ final class Blocks {
         state.getSounds().ifPresentOrElse(its -> to.sound(sound = its), to::noSound);
         if (!state.canOcclude()) to.noOcclusion();
         if (state.ignitedByLava()) to.ignitedByLava();
+    }
+
+    private static ResourceKey<BlockSoundSet> sound(ModBlock block) {
+        String id = block.get("sound");
+        if (id == null) return null;
+        var found = sound(id);
+        if (found == null) Noises.unknown(block, id);
+        return found;
     }
 
     @SuppressWarnings("unchecked")

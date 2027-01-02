@@ -5,10 +5,12 @@ import daggry.api.Place;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.resources.sounds.EntityBoundSoundInstance;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
+import net.minecraft.sounds.SoundSource;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -47,8 +49,10 @@ final class ClientMods implements ModClient.Screen {
         if (now != last) {
             last = now;
             ping = -1;
+            Tune.play(null);
             Keys.told.clear();
             told.clear();
+            Overlay.clear();
             for (LoadedMod mod : Mods.all) {
                 if (mod.half == null) continue;
                 mod.half.clocks.removeIf(clock -> clock.untilClosed);
@@ -60,6 +64,7 @@ final class ClientMods implements ModClient.Screen {
 
     static void tick() {
         if (fresh() == null) return;
+        Tune.tick();
         String warning = Match.warning;
         if (warning != null) {
             Match.warning = null;
@@ -76,8 +81,10 @@ final class ClientMods implements ModClient.Screen {
 
     static void arrived(String path) {
         fresh();
+        if (path.startsWith("draw/")) Overlay.arrived(path);
         String[] part = path.split("/", 4);
         if (part.length == 2 && part[0].equals("ping") && part[1].matches("[0-9]{1,6}")) ping = Integer.parseInt(part[1]);
+        if (part[0].equals("music")) Tune.play(part.length == 1 ? null : path.substring(6).replaceFirst("/", ":"));
         if (part.length != 4 || !part[0].equals("msg") || game.player == null) return;
         LoadedMod mod = Mods.byId(part[1]), half = mod == null ? null : mod.half;
         Letter<ClientMessage> letter = half == null ? null : Letter.find(half.screen.letters, part[2]);
@@ -147,7 +154,14 @@ final class ClientMods implements ModClient.Screen {
     }
 
     @Override
-    public void sound(String sound) {
-        game.player.playSound(Bits.sound(sound).value(), 1, 1);
+    public void sound(LoadedMod mod, String sound, float volume, float pitch) {
+        var event = Noises.of(mod, sound).value();
+        if (Noises.follows(mod, sound)) game.getSoundManager().play(new EntityBoundSoundInstance(event, SoundSource.PLAYERS, volume, pitch, game.player, game.player.getRandom().nextLong()));
+        else game.player.playSound(event, volume, pitch);
+    }
+
+    @Override
+    public void draw(LoadedMod mod, String place, Drawing what) {
+        Overlay.put(mod.id, place, what, mod);
     }
 }

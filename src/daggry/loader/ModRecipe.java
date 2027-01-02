@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -34,6 +35,7 @@ final class ModRecipe implements Recipe {
     }
 
     static String full(String item) {
+        Objects.requireNonNull(item, "got null instead of a name like \"stone\"");
         if (item.contains(":")) return item;
         int tag = 0;
         while (tag < item.length() && item.charAt(tag) == '#') tag++;

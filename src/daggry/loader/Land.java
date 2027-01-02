@@ -93,9 +93,10 @@ record Land(LoadedMod mod, ServerLevel real) implements World {
     }
 
     @Override
-    public void sound(Place place, String sound) {
+    public void sound(Place place, String sound, double volume, double pitch) {
         spot(place);
-        real.playSound(null, place.x(), place.y(), place.z(), Bits.sound(sound).value(), SoundSource.BLOCKS, 1, 1);
+        Noises.placed(mod, sound);
+        real.playSound(null, place.x(), place.y(), place.z(), Noises.of(mod, sound).value(), SoundSource.BLOCKS, Noises.volume(volume), Noises.pitch(pitch));
     }
 
     @Override

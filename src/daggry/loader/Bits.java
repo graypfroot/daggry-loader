@@ -4,6 +4,8 @@ import daggry.api.Place;
 
 import com.mojang.authlib.GameProfile;
 
+import net.minecraft.commands.CommandPermissionLevels;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.world.entity.ai.goal.GoalSelector;
@@ -105,8 +107,16 @@ final class Bits {
         return key != null && state.is(TagKey.create(Registries.BLOCK, key));
     }
 
+    static boolean settled(ServerLevel level, LevelChunk chunk) {
+        return level.areEntitiesLoaded(chunk.getPos().pack());
+    }
+
     static void unsaved(LevelChunk chunk) {
         chunk.markUnsaved();
+    }
+
+    static void keep(Entity entity) {
+        entity.setPermanentlyInvulnerable(true);
     }
 
     static boolean frozen(ServerLevel level) {
@@ -125,9 +135,22 @@ final class Bits {
         return Holder.direct(find(BuiltInRegistries.SOUND_EVENT, "sound", id));
     }
 
+    static SoundEvent noise(String id) {
+        return SoundEvent.createVariableRangeEvent(key(id));
+    }
+
+    static float pitch(ModBlock block) {
+        Block real = BuiltInRegistries.BLOCK.getOptional(key(block.id())).orElse(null);
+        return real != null && real.defaultBlockState().getSounds().filter(set -> set == net.minecraft.world.level.block.sounds.BlockSoundSets.METAL).isPresent() ? 1.5F : 1;
+    }
+
     static ParticleOptions particle(String id) {
         if (find(BuiltInRegistries.PARTICLE_TYPE, "particle", id) instanceof SimpleParticleType simple) return simple;
         throw new IllegalArgumentException("the particle " + id + " needs extra settings, pick another one");
+    }
+
+    static List<Row<?>> rows() {
+        return List.of();
     }
 
     static boolean exists(String kind, String id) {
@@ -142,6 +165,11 @@ final class Bits {
     static boolean host(ServerPlayer player) {
         MinecraftServer server = Live.current();
         return server != null && server.isSingleplayerOwner(player.nameAndId());
+    }
+
+    static boolean own(CommandSourceStack from, ServerPlayer player) {
+        boolean typed = from.withSource(player.commandSource()) == from && from.withSuppressedOutput() != from;
+        return typed || from.withSource(from.getServer()) == from && net.minecraft.commands.Commands.hasPermission(CommandPermissionLevels.LEVEL_OWNERS).test(from);
     }
 
     static String id(ItemStack stack) {

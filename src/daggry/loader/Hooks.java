@@ -8,6 +8,7 @@ import io.netty.channel.ChannelFutureListener;
 import net.minecraft.advancements.predicates.ItemPredicate;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponentInitializers.PendingComponents;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.Connection;
@@ -19,6 +20,7 @@ import net.minecraft.server.network.ServerLoginPacketListenerImpl;
 import net.minecraft.network.protocol.login.custom.CustomQueryPayload;
 import net.minecraft.network.protocol.login.custom.CustomQueryAnswerPayload;
 import net.minecraft.network.protocol.login.ServerboundCustomQueryAnswerPacket;
+import net.minecraft.network.protocol.common.ServerboundCustomClickActionPacket;
 import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundPongPacket;
 import net.minecraft.network.FriendlyByteBuf;
@@ -34,6 +36,7 @@ import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.packs.PackResources;
 import net.minecraft.server.packs.PackType;
 import net.minecraft.server.players.PlayerList;
+import net.minecraft.sounds.SoundEvent;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.damagesource.DamageSource;
@@ -47,12 +50,17 @@ import net.minecraft.world.item.ItemStackTemplate;
 import net.minecraft.world.item.crafting.TransmuteRecipe;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.sounds.BlockSoundSet;
+import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.SolidDebugger;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.ProtoChunk;
@@ -68,8 +76,22 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 public final class Hooks {
+    public static BlockSoundSet sounds(BlockBehaviour.BlockStateBase state, LevelReader level) {
+        ModBlock block = state.getBlock() instanceof Body.Made made ? made.body().block : null;
+        if (block == null || block.noises().isEmpty()) return null;
+        BlockSoundSet normal = state.getSoundsAsHolder(level).map(Holder::value).orElse(BlockSoundSet.EMPTY);
+        return new BlockSoundSet(normal.volume(), normal.pitch(), sound(block, "break", normal.breakSound()), sound(block, "step", normal.stepSound()), sound(block, "place", normal.placeSound()),
+            sound(block, "hit", normal.hitSound()), sound(block, "fall", normal.fallSound()));
+    }
+
+    private static Optional<Holder<SoundEvent>> sound(ModBlock block, String event, Optional<Holder<SoundEvent>> normal) {
+        SoundEvent ours = Noises.block(block, event);
+        return ours == null ? normal : Optional.of(Holder.direct(ours));
+    }
+
     public static void blocks() {
         Blocks.register();
     }
@@ -92,8 +114,8 @@ public final class Hooks {
     }
 
     public static void worldClosed() {
-        Live.close();
         Saves.close();
+        Live.close();
     }
 
     public static void commands(CommandDispatcher<CommandSourceStack> to) {
@@ -269,12 +291,12 @@ public final class Hooks {
     }
 
     public static void chunkSaved(SerializableChunkData to, ChunkAccess from) {
-        byte[] bytes = from instanceof LevelChunk chunk ? Spots.save(chunk) : from instanceof ImposterProtoChunk shown ? Spots.save(shown.getWrapped()) : null;
+        byte[] bytes = from instanceof LevelChunk chunk ? Spots.save(chunk) : from instanceof ImposterProtoChunk shown ? Spots.save(shown.getWrapped()) : Spots.early(from);
         if (bytes != null) to.structureData().putByteArray("daggry", bytes);
     }
 
     public static void chunkLoaded(ProtoChunk made, SerializableChunkData from) {
-        if (made instanceof ImposterProtoChunk shown) from.structureData().getByteArray("daggry").ifPresent(bytes -> Spots.load(shown.getWrapped(), bytes));
+        from.structureData().getByteArray("daggry").ifPresent(bytes -> Spots.load(made instanceof ImposterProtoChunk shown ? shown.getWrapped() : made, bytes));
     }
 
     public static boolean unseen(Entity entity, ServerPlayer viewer) {
@@ -310,5 +332,13 @@ public final class Hooks {
         String path = Wire.path(packet);
         if (path != null) Inbox.arrived(listener, packet, path);
         return path != null;
+    }
+
+    public static void growing(ChunkGenerator generator, WorldGenLevel level, ChunkAccess chunk, int step) {
+        Growing.step(generator, level, chunk, step);
+    }
+
+    public static boolean pressed(ServerCommonPacketListenerImpl listener, ServerboundCustomClickActionPacket packet) {
+        return Showing.answered(listener, packet);
     }
 }

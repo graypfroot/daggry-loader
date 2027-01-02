@@ -32,6 +32,7 @@ final class Reload {
     private static volatile Map<Path, String> known = Map.of();
     private static String pictures;
     private static String data;
+    private static final Set<Path> again = ConcurrentHashMap.newKeySet();
     private static final Set<String> swapped = ConcurrentHashMap.newKeySet();
 
     static synchronized void watch() {
@@ -57,6 +58,16 @@ final class Reload {
         }
     }
 
+    static void again(Path file, boolean now) {
+        if (now) {
+            again.add(file);
+            return;
+        }
+        Map<Path, String> old = new HashMap<>(known);
+        old.put(file, "");
+        known = old;
+    }
+
     private static Set<Path> changed(Map<Path, String> before, Map<Path, String> now) {
         Set<Path> changed = new TreeSet<>();
         for (Path file : both(before, now)) if (!Objects.equals(before.get(file), now.get(file))) changed.add(file);
@@ -68,7 +79,7 @@ final class Reload {
         if (!Files.isDirectory(Mods.dir)) return found;
         try (Stream<Path> files = Files.walk(Mods.dir)) {
             for (Path file : files.toList()) {
-                if (!file.toString().endsWith(Mods.dir.equals(file.getParent()) ? ".java" : ".png")) continue;
+                if (!file.toString().endsWith(Mods.dir.equals(file.getParent()) ? ".java" : ".png") && (Mods.dir.equals(file.getParent()) || !Noises.own(file.toString()))) continue;
                 String stamp = stamp(file);
                 if (stamp != null) found.put(file, stamp);
             }
@@ -78,7 +89,7 @@ final class Reload {
         return found;
     }
 
-    private static String stamp(Path file) {
+    static String stamp(Path file) {
         try {
             BasicFileAttributes about = Files.readAttributes(file, BasicFileAttributes.class);
             return about.isRegularFile() ? about.lastModifiedTime().toMillis() + " " + about.size() : null;
@@ -93,6 +104,9 @@ final class Reload {
         while (true) {
             try {
                 Thread.sleep(EVERY);
+                Choices.look();
+                Set<Path> wanted = Set.copyOf(again);
+                if (again.removeAll(wanted)) change(wanted);
                 Map<Path, String> now = look();
                 boolean settled = now.equals(last);
                 last = now;
@@ -126,6 +140,7 @@ final class Reload {
     }
 
     private static void change(Set<Path> changed) throws Exception {
+        for (var mods : List.of(Mods.all, Choices.failed.values())) for (LoadedMod mod : mods) if (changed.stream().anyMatch(file -> file.startsWith(mod.files) && Noises.own(file.toString()))) Noises.refresh(mod);
         Map<Path, Path> compiled = new HashMap<>();
         List<Path> sources = new ArrayList<>();
         for (Path file : changed) {
@@ -143,8 +158,10 @@ final class Reload {
         CompletableFuture.runAsync(() -> {
             if (server != null && server.isRunning()) for (ServerLevel level : server.getAllLevels()) Spots.finish(level);
             swapped.clear();
+            Groups.told.clear();
             for (Path file : sources) if (!compiled.containsKey(file)) swap(file, null);
             for (Path file : sources) if (compiled.containsKey(file)) swap(file, compiled.get(file));
+            if (!sources.isEmpty()) Growing.changed();
         }, on).thenComposeAsync(done -> refresh(), Side.now.main()).get(60, TimeUnit.SECONDS);
     }
 
@@ -160,6 +177,7 @@ final class Reload {
             }
         }
         Errors.clear(file);
+        if (classes == null) Choices.failed.remove(file);
         Set<String> kept = new HashSet<>();
         for (LoadedMod mod : fresh) kept.add(mod.id);
         for (LoadedMod old : Mods.all) {
@@ -169,6 +187,7 @@ final class Reload {
             empty.loaded = true;
             old.stop();
             Track.unhide(old);
+            Opened.close(old);
             if (empty.items.isEmpty() && empty.blocks.isEmpty() && empty.keys.isEmpty()) Mods.all.remove(old);
             else Mods.all.set(Mods.all.indexOf(old), empty);
             tell(old.id + " removed", false);
@@ -183,13 +202,17 @@ final class Reload {
                 Mods.all.set(Mods.all.indexOf(old), mod);
                 old.stop();
                 Track.unhide(old);
+                Opened.close(old);
             }
             Mods.failed.remove(mod.id);
             if (!later.isEmpty()) Mods.failed.put(mod.id, "restart the game to load everything in " + file.getFileName());
+            Choices.finish(mod);
+            Noises.blocks(mod);
             tell(mod.id + (old == null || old.file == null ? " loaded" : " reloaded") + (later.isEmpty() ? "" : ", restart the game for: " + String.join(", ", later)), false);
             for (Runnable run : mod.start) mod.run("while it was reloading", run);
             if (Live.current() != null) for (Runnable run : mod.open) mod.run("while it was reloading", run);
         }
+        Errors.tidy();
         Packets.refresh();
         Spots.reloaded();
     }
@@ -220,7 +243,7 @@ final class Reload {
             all.append(mod.id).append('\n');
             for (ModRecipe recipe : mod.recipes) all.append(recipe.id).append(recipe.json()).append('\n');
             for (ModItem item : mod.items) all.append(item.path).append(item.like()).append((Object) item.get("fuel")).append(item.breaks()).append((Object) item.get("stack size")).append((Object) item.get("repair")).append((Object) item.get("leftover")).append('\n');
-            for (ModBlock block : mod.blocks) all.append(block.path).append((Object) block.get("fuel")).append(block.drops).append((Object) block.get("tool")).append((Object) block.get("tool level")).append(block.like()).append(block.has("silkTouch")).append((Object) block.get("grows on")).append('\n');
+            for (ModBlock block : mod.blocks) all.append(block.path).append((Object) block.get("fuel")).append(block.drops).append((Object) block.get("tool")).append((Object) block.get("tool level")).append(block.like()).append(block.has("silkTouch")).append(block.has("fortune")).append((Object) block.get("grows on")).append('\n');
             for (ModCommand command : mod.used.values()) all.append(command.words).append(command.cheats).append('\n');
         }
         return all.toString();
@@ -238,16 +261,18 @@ final class Reload {
             }
             for (ModBlock block : mod.blocks) {
                 all.append(block.path).append(block.name);
-                all.append(block.like()).append(block.pictures());
+                all.append(block.like()).append(block.pictures()).append(block.noises());
                 for (Path file : block.files()) all.append(file).append(stamp(file));
                 all.append('\n');
             }
             for (ModKey key : mod.keys) all.append(key.path).append(key.name).append('\n');
+            mod.noises.forEach((name, noise) -> all.append(name).append(stamp(noise.file())));
+            all.append(new java.util.TreeMap<>(mod.subtitles)).append('\n');
         }
         return all.toString();
     }
 
-    private static void tell(String text, boolean bad) {
+    static void tell(String text, boolean bad) {
         if (bad) Log.bad(text, null);
         else Log.say(text);
         Side.now.show(text, bad);

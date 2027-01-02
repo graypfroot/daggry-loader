@@ -13,12 +13,15 @@ import daggry.api.Game;
 import daggry.api.Item;
 import daggry.api.Key;
 import daggry.api.KeyUse;
+import daggry.api.Menu;
 import daggry.api.Message;
 import daggry.api.MobClick;
 import daggry.api.MobDeath;
 import daggry.api.MobHit;
 import daggry.api.MobKill;
+import daggry.api.Ore;
 import daggry.api.Packet;
+import daggry.api.Plant;
 import daggry.api.Player;
 import daggry.api.PlayerClick;
 import daggry.api.PlayerDeath;
@@ -26,7 +29,10 @@ import daggry.api.PlayerEvent;
 import daggry.api.PlayerHurt;
 import daggry.api.PlayerMove;
 import daggry.api.Recipe;
+import daggry.api.Setting;
+import daggry.api.Slots;
 import daggry.api.Task;
+import daggry.api.Window;
 import daggry.api.World;
 
 import net.minecraft.world.level.Level;
@@ -57,6 +63,15 @@ final class LoadedMod implements Game {
     final Map<String, ModBlock> named = new HashMap<>();
     final List<ModKey> keys = new ArrayList<>();
     final List<ModRecipe> recipes = new ArrayList<>();
+    final List<ModOre> ores = new ArrayList<>();
+    final List<ModPlant> plants = new ArrayList<>();
+    final List<ModMenu> menus = new ArrayList<>();
+    final List<ModWindow> windows = new ArrayList<>();
+    final List<ModSetting> settings = new ArrayList<>();
+    volatile SettingsFile written;
+    String tried;
+    final Map<String, String> subtitles = new ConcurrentHashMap<>();
+    volatile Map<String, Noises.Noise> noises = Map.of();
     final ModCommand.Node commands = new ModCommand.Node(null);
     final List<Runnable> start = new CopyOnWriteArrayList<>();
     final Map<UUID, Track.Hide> hides = new ConcurrentHashMap<>();
@@ -144,6 +159,81 @@ final class LoadedMod implements Game {
     @Override
     public Recipe smith(String item) {
         return recipe(item, 1, "", "smithing_transform");
+    }
+
+    @Override
+    public Ore ore(String block) {
+        onlyWhileLoading("make ores");
+        ModOre ore = new ModOre(this, block, (int) ores.stream().filter(one -> one.block.equals(ModRecipe.full(block))).count());
+        ores.add(ore);
+        return ore;
+    }
+
+    @Override
+    public Plant plant(String block) {
+        onlyWhileLoading("make plants");
+        ModPlant plant = new ModPlant(this, block, (int) plants.stream().filter(one -> one.block.equals(ModRecipe.full(block))).count());
+        plants.add(plant);
+        return plant;
+    }
+
+    @Override
+    public Menu menu(String title, String... rows) {
+        ModMenu menu = new ModMenu(this, title, rows);
+        if (!loaded) {
+            menus.add(menu);
+            open.add(menu::opened);
+        }
+        return menu;
+    }
+
+    @Override
+    public Window window(String title) {
+        ModWindow window = new ModWindow(this, title);
+        if (!loaded) windows.add(window);
+        return window;
+    }
+
+    Setting setting(String name, ModSetting.Kind kind, Object normal, boolean theirs) {
+        onlyWhileLoading("make settings");
+        ModSetting setting = new ModSetting(this, name, kind, normal, theirs);
+        if (settings.stream().anyMatch(one -> one.name.equals(name))) throw new IllegalArgumentException("there's already a setting called " + name);
+        settings.add(setting);
+        return setting;
+    }
+
+    @Override
+    public Setting setting(String name, boolean normal) {
+        return setting(name, ModSetting.Kind.YES, normal, false);
+    }
+
+    @Override
+    public Setting setting(String name, int normal) {
+        return setting(name, ModSetting.Kind.NUMBER, normal, false);
+    }
+
+    @Override
+    public Setting setting(String name, double normal) {
+        return setting(name, ModSetting.Kind.DECIMAL, normal, false);
+    }
+
+    @Override
+    public Setting setting(String name, String normal) {
+        return setting(name, ModSetting.Kind.TEXT, normal, false);
+    }
+
+    @Override
+    public void subtitle(String sound, String text) {
+        onlyWhileLoading("use subtitle");
+        if (!Noises.own(sound)) throw new IllegalArgumentException("subtitle() is for your own sounds, like \"ding.ogg\", not " + sound);
+        Noises.check(this, sound);
+        subtitles.put(Noises.clean(sound), ModItem.text("the subtitle of " + sound, text));
+    }
+
+    @Override
+    public Slots slots(String name, int size) {
+        serverOnly("slots");
+        return new Held(Saves.box(this, "world", ModItem.given(name, ModMenu.NAMELESS), size), null);
     }
 
     private ModRecipe recipe(String item, int count, String more, String kind) {
@@ -502,6 +592,7 @@ final class LoadedMod implements Game {
             lately.clear();
         }
         if (!keep) off = true;
+        if (!keep) Noises.quiet(this);
         Crash.Cause cause = Crash.find(error);
         String kind = (cause == null ? when : cause.place()) + error.getClass().getName();
         if (keep && lately.size() >= MOST_KINDS && !lately.containsKey(kind)) return;
@@ -530,6 +621,7 @@ final class LoadedMod implements Game {
 
     void stop() {
         off = true;
+        Noises.quiet(this);
         if (half != null) half.stop();
         stopped = true;
     }

@@ -3,6 +3,8 @@ package daggry.loader;
 import net.minecraft.CrashReport;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.Hud;
 import net.minecraft.client.multiplayer.ClientHandshakePacketListenerImpl;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldOpenFlows;
@@ -41,6 +43,10 @@ public final class ClientHooks {
 
     public static boolean crashed(Minecraft game, CrashReport report) {
         return Rescue.recover(game, report);
+    }
+
+    public static void draw(Hud hud, GuiGraphicsExtractor to) {
+        Overlay.draw(new Pen(to));
     }
 
     public static void tick() {

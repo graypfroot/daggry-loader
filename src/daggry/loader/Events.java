@@ -61,6 +61,7 @@ public final class Events {
     private static final List<Runnable> later = new ArrayList<>();
     private static final int BROKEN = 2001;
     private static final float STOPPED = -1;
+    private static final int AGAIN = 20;
     private static boolean hurting;
     private static boolean byCode;
     private static boolean dug;
@@ -134,7 +135,12 @@ public final class Events {
     }
 
     public static void left(ServerPlayer player) {
-        if (!here.contains(player.getUUID())) return;
+        if (!here(player)) return;
+        leave(player);
+        Saves.left();
+    }
+
+    private static void leave(ServerPlayer player) {
         runLater();
         here.remove(player.getUUID());
         for (LoadedMod mod : Mods.all) for (var run : mod.leave) mod.run("when a player left", () -> run.accept(new PlayerEvent(new Person(mod, player))));
@@ -142,20 +148,22 @@ public final class Events {
         spots.remove(player.getUUID());
         Hello.left(player);
         Inbox.left(player);
+        Shown.left(player);
         Track.left(player);
         Moves.forget(player);
-        Saves.save();
     }
 
     static void stopping(MinecraftServer server) {
         if (Live.current() == null) return;
         try {
-            for (ServerPlayer player : List.copyOf(server.getPlayerList().getPlayers())) left(player);
+            for (ServerPlayer player : List.copyOf(server.getPlayerList().getPlayers())) if (here(player)) leave(player);
             for (ServerLevel level : server.getAllLevels()) Spots.finish(level);
             each("when the world closed", mod -> mod.close);
+            for (int again = 0; again < AGAIN; again++) for (ServerLevel level : server.getAllLevels()) Spots.finish(level);
         } catch (Throwable error) {
             Log.bad("something went wrong while closing the world", error);
         }
+        Opened.close(null);
         Saves.save();
     }
 
@@ -178,6 +186,7 @@ public final class Events {
         Moves.tick();
         moves();
         Live.tick();
+        Shown.tick();
     }
 
     private static final Map<UUID, Place> spots = new HashMap<>();

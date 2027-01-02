@@ -45,6 +45,7 @@ final class Mods {
     private static final Pattern ID = Pattern.compile("@Mod\\s*\\(\\s*\"([^\"]+)\"");
 
     static void load(Path game) {
+        Groups.ready();
         dir = game.resolve("mods");
         cache = game.resolve(".daggry").resolve("compiled");
         if (!Files.isDirectory(dir)) return;
@@ -74,6 +75,7 @@ final class Mods {
                 if (broken.containsKey(file)) throw broken.get(file);
                 for (LoadedMod mod : read(file, compiled.get(file))) {
                     all.add(mod);
+                    Choices.finish(mod);
                     Log.say("loaded " + mod.id);
                 }
             } catch (Throwable error) {
@@ -190,7 +192,7 @@ final class Mods {
         return new URLClassLoader(Crash.LOADER + file.getFileName(), new URL[] {classes.toUri().toURL()}, Mods.class.getClassLoader());
     }
 
-    private static LoadedMod start(Class<?> type, String id, Path file, boolean client) throws Throwable {
+    private static LoadedMod start(Class<?> type, String id, Path file, LoadedMod server) throws Throwable {
         Method load;
         try {
             load = type.getDeclaredMethod("load", Game.class);
@@ -200,7 +202,10 @@ final class Mods {
         Constructor<?> make = type.getDeclaredConstructor();
         make.setAccessible(true);
         load.setAccessible(true);
-        LoadedMod mod = new LoadedMod(id, file, file.getParent(), client);
+        LoadedMod mod = new LoadedMod(id, file, file.getParent(), server != null);
+        mod.noises = server == null ? Noises.find(mod) : server.noises;
+        mod.written = server == null ? null : server.written;
+        Choices.failed.put(file, mod);
         try {
             load.invoke(make.newInstance(), mod);
         } catch (InvocationTargetException error) {
@@ -209,6 +214,12 @@ final class Mods {
         for (ModItem item : mod.items) item.check();
         for (ModBlock block : mod.blocks) block.check();
         for (ModRecipe recipe : mod.recipes) recipe.check();
+        for (ModOre ore : mod.ores) ore.check();
+        for (ModPlant plant : mod.plants) plant.check();
+        for (ModMenu menu : mod.menus) menu.check();
+        for (ModWindow window : mod.windows) window.check();
+        Choices.loaded(mod);
+        Choices.failed.remove(file);
         mod.loaded = true;
         return mod;
     }
@@ -229,10 +240,10 @@ final class Mods {
             if (id.equals("minecraft") || id.equals("daggry")) throw new Broken("a mod can't be called " + id);
             if (!id.matches("[a-z0-9_-]+")) throw new Broken("mod name \"" + id + "\" can only use a-z, 0-9, - and _");
             if (Stream.concat(all.stream().filter(m -> m.file != null && !m.file.equals(file)), made.stream()).anyMatch(m -> m.id.equals(id))) throw new Broken("there's already a mod called " + id);
-            LoadedMod mod = start(type, id, file, false);
+            LoadedMod mod = start(type, id, file, null);
             if (mod.screen.used && !server()) {
                 if (second == null) second = loader(file, classes);
-                mod.half = start(Class.forName(name, false, second), id, file, true);
+                mod.half = start(Class.forName(name, false, second), id, file, mod);
             }
             made.add(mod);
         }

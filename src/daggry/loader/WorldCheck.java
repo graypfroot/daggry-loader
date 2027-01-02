@@ -21,7 +21,7 @@ final class WorldCheck {
             return false;
         }
         Map<String, int[]> missing = Worlds.missing(world.getLevelPath(LIST));
-        if (missing.isEmpty()) return false;
+        if (Worlds.safe(missing)) return false;
         Log.bad("world \"" + world.getLevelId() + "\" uses mods that are missing: " + String.join(", ", missing.keySet()), null);
         Minecraft game = Minecraft.getInstance();
         Runnable cancel = () -> {

@@ -9,8 +9,8 @@ loads minecraft mods made with [daggry-api](https://github.com/graypfroot/daggry
 - a broken mod gets turned off and named, the rest keeps going
 - if minecraft crashes you go back to the menu instead of the desktop
 - warns you before opening a world with missing mods
-- runs on servers too. players only need it for mods with items or blocks
-- about 400 KB, no dependencies
+- runs on servers too. players only need it to join if a mod has items or blocks. without it they don't get keys, a mod's own sounds and things drawn on the screen
+- about 600 KB, no dependencies
 
 java edition 26.4.1 for now.
 

@@ -38,12 +38,14 @@ final class Live {
     static void open(MinecraftServer opened) {
         server = opened;
         shared = false;
+        Growing.plan(opened);
     }
 
     static void close() {
         server = null;
         shared = false;
         Events.close();
+        Growing.changed();
         for (LoadedMod mod : Mods.all) mod.clocks.removeIf(clock -> clock.untilClosed);
     }
 

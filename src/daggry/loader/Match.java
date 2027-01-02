@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,6 +34,7 @@ final class Match {
         answer.addProperty("format", Hello.FORMAT);
         answer.addProperty("ok", true);
         answer.addProperty("kinds", true);
+        answer.add("rows", Row.known());
         JsonArray mods = new JsonArray();
         for (LoadedMod mod : Mods.all) mods.add(mod.id);
         answer.add("mods", mods);
@@ -48,6 +50,7 @@ final class Match {
         List<Integer> states = new ArrayList<>();
         int firstBlock, firstItem, firstState, allStates;
         boolean synced;
+        Map<Row<?>, Row.Wanted> rows = new LinkedHashMap<>();
         String message;
         try {
             all = JsonParser.parseString(new String(question, StandardCharsets.UTF_8)).getAsJsonObject();
@@ -63,6 +66,12 @@ final class Match {
             allStates = all.get("allStates").getAsInt();
             synced = all.get("synced").getAsBoolean() && Hello.synced();
             message = all.get("message").getAsString();
+            if (all.has("rows")) for (var one : all.getAsJsonObject("rows").entrySet()) {
+                Row<?> row = Row.named(one.getKey());
+                Row.Wanted wanted = Row.Wanted.read(one.getValue().getAsJsonObject());
+                if (row == null && wanted.needed()) return "this server has a newer daggry, get the newest one.";
+                if (row != null) rows.put(row, wanted);
+            }
             if (states.size() != blocks.size() || kinds != null && kinds.size() != blocks.size()) throw new IllegalStateException("blocks don't add up");
         } catch (RuntimeException | StackOverflowError broken) {
             Log.bad("couldn't read what the server sent", broken);
@@ -81,19 +90,23 @@ final class Match {
             if (block == null || block.getStateDefinition().getPossibleStates().size() != states.get(i) || (kinds == null ? !Body.plain(block) : !kinds.get(i).equals(Body.kind(block)))) missing.add(mod(blocks.get(i)));
         }
         for (String item : items) if (!itemByName.containsKey(item)) missing.add(mod(item));
+        rows.forEach((row, wanted) -> (row.needed() ? row.missing(wanted) : Set.<String>of()).forEach(name -> missing.add(mod(name))));
         if (!missing.isEmpty()) return missing(missing, mods) + Hello.message(message);
 
         if (!synced && !blocks.isEmpty() && Mth.ceillog2(allStates) != Mth.ceillog2(Block.BLOCK_STATE_REGISTRY.size()))
             return "you have a lot more or a lot fewer blocks from mods than this server, so they don't fit together.\ntake out the mods this server doesn't have.";
-        if (!synced && !number(blocks, firstBlock, firstState, ourBlocks, blockByName, items, firstItem, ourItems, itemByName))
+        if (!synced && !rows.entrySet().stream().allMatch(row -> row.getKey().numbers(row.getValue())) || !synced && !number(blocks, firstBlock, firstState, ourBlocks, blockByName, items, firstItem, ourItems, itemByName))
             return "this server counts its blocks and items differently, so your game can't read them.";
 
-        Set<String> keys = new HashSet<>(), different = new TreeSet<>();
+        if (!synced) rows.forEach(Row::number);
+
+        Set<String> keys = new HashSet<>(), different = new TreeSet<>(), others = new TreeSet<>();
         mods.forEach((id, mod) -> {
             for (JsonElement key : mod.getAsJsonArray("keys")) keys.add(id + "/" + key.getAsString());
             LoadedMod ours = Mods.byId(id);
-            if (ours != null && !ours.hash().equals(mod.get("hash").getAsString())) different.add(mod.get("file").getAsString());
+            if (ours != null && !ours.hash().equals(mod.get("hash").getAsString())) (Choices.others(ours, mod).isEmpty() ? different : others).add(mod.get("file").getAsString());
         });
+        if (!others.isEmpty()) warning = "this server has other settings for " + Hello.list(others).replace("\n", ", ") + ", some things may look wrong";
         if (!different.isEmpty()) warning = "this server has another version of " + Hello.list(different).replace("\n", ", ") + ", some things may look wrong";
         deal = new Deal(connection, Set.copyOf(mods.keySet()), new HashSet<>(items), keys);
         return null;
@@ -119,8 +132,8 @@ final class Match {
         Set<String> files = new TreeSet<>();
         for (String id : missing) {
             String file = mods.containsKey(id) ? mods.get(id).get("file").getAsString() : id;
-            String why = Mods.failed.get(id);
-            files.add(why != null ? file + ", yours has an error: " + why : Mods.byId(id) != null ? file + ", yours is another version" : file);
+            String why = Mods.failed.get(id), others = Choices.others(Mods.byId(id), mods.get(id));
+            files.add(!others.isEmpty() ? file + ", put this in your " + id + ".txt and restart: " + others : why != null ? file + ", yours has an error: " + why : Mods.byId(id) != null ? file + ", yours is another version" : file);
         }
         return "this server needs these in your mods folder:\n\n" + Hello.list(files) + "\n\nask the server owner for the files.";
     }

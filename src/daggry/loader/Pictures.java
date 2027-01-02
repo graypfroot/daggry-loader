@@ -2,6 +2,7 @@ package daggry.loader;
 
 import com.mojang.blaze3d.platform.NativeImage;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 
@@ -15,7 +16,7 @@ final class Pictures {
         } else {
             try {
                 byte[] png = Files.readAllBytes(item.worn);
-                try (NativeImage image = NativeImage.read(png)) {
+                try (NativeImage image = NativeImage.read(new ByteArrayInputStream(png))) {
                     if (image.getWidth() == image.getHeight() * 2) {
                         item.undressed = false;
                         return png;

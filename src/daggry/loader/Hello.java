@@ -33,6 +33,7 @@ final class Hello {
     static final int ID = 0x64616767;
     static final int BIGGEST = 1_000_000;
     private static final int SHOWN = 8;
+    private static final String SCREEN = "daggry:screen";
     private static final int LONGEST = 64_000;
     private static final Set<String> ALL = new HashSet<>();
 
@@ -76,13 +77,14 @@ final class Hello {
     }
 
     private static String problem(Login login) {
-        boolean needed = !Blocks.made.isEmpty() || !Items.made.isEmpty();
+        boolean needed = !Blocks.made.isEmpty() || !Items.made.isEmpty() || Row.any();
         if (login.answer != null) {
             try {
                 JsonObject answer = JsonParser.parseString(new String(login.answer, StandardCharsets.UTF_8)).getAsJsonObject();
                 if (answer.get("format").getAsInt() != FORMAT) return "this server has another version of daggry, get the newest one.";
-                login.friend = answer.get("ok").getAsBoolean() && (answer.has("kinds") || Blocks.made.stream().allMatch(Body::plain));
+                login.friend = answer.get("ok").getAsBoolean() && (answer.has("kinds") || Blocks.made.stream().allMatch(Body::plain)) && Row.fits(answer);
                 if (login.friend) for (JsonElement mod : answer.getAsJsonArray("mods")) login.mods.add(mod.getAsString());
+                if (login.friend && answer.has("rows")) login.mods.add(SCREEN);
                 if (login.friend || !needed) return null;
             } catch (RuntimeException | StackOverflowError broken) {
                 return "couldn't read the answer from your game, get the newest daggry.";
@@ -114,6 +116,10 @@ final class Hello {
 
     static boolean friend(UUID player) {
         return friends.containsKey(player);
+    }
+
+    static boolean sees(UUID player) {
+        return has(player, SCREEN);
     }
 
     static boolean home(UUID player) {
@@ -170,6 +176,9 @@ final class Hello {
             JsonArray keys = new JsonArray();
             for (ModKey key : mod.keys) keys.add(key.path);
             one.add("keys", keys);
+            JsonObject settings = new JsonObject();
+            Choices.early(mod).forEach(settings::addProperty);
+            if (settings.size() > 0) one.add("settings", settings);
             mods.add(one);
         }
         all.add("mods", mods);
@@ -191,6 +200,7 @@ final class Hello {
         all.addProperty("firstItem", first(items, BuiltInRegistries.ITEM::getId));
         all.addProperty("allStates", Block.BLOCK_STATE_REGISTRY.size());
         all.addProperty("synced", synced());
+        all.add("rows", Row.question());
         all.addProperty("message", Settings.modsMessage);
         return all.toString().getBytes(StandardCharsets.UTF_8);
     }

@@ -54,6 +54,7 @@ final class Patcher implements ClassFileTransformer {
             "(Lnet/minecraft/server/level/ServerPlayer;ZLnet/minecraft/world/entity/Entity$RemovalReason;)Lnet/minecraft/server/level/ServerPlayer;", "respawned"),
         swapCall("net/minecraft/server/network/ServerGamePacketListenerImpl", "broadcastChatMessage", "(Lnet/minecraft/network/chat/PlayerChatMessage;)V",
             "net/minecraft/server/players/PlayerList", "broadcastChatMessage", "said"),
+        answerIf("net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase", "getSounds", "(Lnet/minecraft/world/level/LevelReader;)Lnet/minecraft/world/level/block/sounds/BlockSoundSet;", "sounds"),
         atStart("net/minecraft/server/MinecraftServer", "tickChildren", "(Ljava/util/function/BooleanSupplier;)V", "tick"),
         swapCall("net/minecraft/world/level/block/Blocks", "<clinit>", "()V",
             "net/minecraft/world/level/block/state/SolidDebugger", "runAndDump", "blocks"),
@@ -101,6 +102,8 @@ final class Patcher implements ClassFileTransformer {
             "(Lnet/minecraft/world/entity/player/Player;DDDDLnet/minecraft/resources/ResourceKey;Lnet/minecraft/network/protocol/Packet;)V", "quiet"),
         reach("handleAttack", "(Lnet/minecraft/network/protocol/game/ServerboundAttackPacket;)V"),
         reach("handleInteract", "(Lnet/minecraft/network/protocol/game/ServerboundInteractPacket;)V"),
+        stopIf("net/minecraft/server/network/ServerCommonPacketListenerImpl", "handleCustomClickAction", "(Lnet/minecraft/network/protocol/common/ServerboundCustomClickActionPacket;)V", "pressed"),
+        tell("net/minecraft/client/gui/Hud", "extractScoreboardSidebar", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V", "net/minecraft/client/gui/Hud", "draw"),
         stopIf("net/minecraft/client/multiplayer/ClientCommonPacketListenerImpl", "handleCustomPayload", "(Lnet/minecraft/network/protocol/common/ClientboundCustomPayloadPacket;)V", "arrived"),
         first("net/minecraft/network/Connection", "genericsFtw", "(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;)V",
             code -> code.aload(0).aload(1).invokestatic(HOOKS, "packetIn", MethodTypeDesc.ofDescriptor("(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;)V"))),
@@ -138,6 +141,7 @@ final class Patcher implements ClassFileTransformer {
         alike("net/minecraft/client/player/AbstractClientPlayer"),
         alike("net/minecraft/client/player/FirstPersonHandsAndItems"),
         alike("net/minecraft/client/renderer/entity/AbstractSkeletonRenderer"),
+        growing(),
         atEnd("net/minecraft/commands/Commands", "registerVanillaCommands",
             "(Lcom/mojang/brigadier/CommandDispatcher;Lnet/minecraft/commands/Commands$CommandSelection;Lnet/minecraft/commands/CommandBuildContext;)V",
             "commands", "com/mojang/brigadier/CommandDispatcher")
@@ -153,6 +157,28 @@ final class Patcher implements ClassFileTransformer {
                 code.invokestatic(HOOKS, "is", MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/item/ItemStack;Ljava/lang/Object;)Z"));
                 hit.set(true);
             } else {
+                code.with(element);
+            }
+        });
+    }
+
+    private static Patch growing() {
+        String owner = "net/minecraft/world/level/chunk/ChunkGenerator", level = "Lnet/minecraft/world/level/WorldGenLevel;", chunk = "Lnet/minecraft/world/level/chunk/ChunkAccess;";
+        return new Patch(owner, "applyBiomeDecoration", "(" + level + chunk + "Lnet/minecraft/world/level/StructureManager;)V", hit -> new CodeTransform() {
+            private int step;
+
+            @Override
+            public void atStart(CodeBuilder code) {
+                step = code.allocateLocal(TypeKind.INT);
+                code.iconst_0().istore(step);
+            }
+
+            @Override
+            public void accept(CodeBuilder code, CodeElement element) {
+                if (element instanceof InvokeInstruction i && i.name().equalsString("shouldGenerateStructures")) {
+                    code.aload(0).aload(1).aload(2).iload(step).invokestatic(HOOKS, "growing", MethodTypeDesc.ofDescriptor("(L" + owner + ";" + level + chunk + "I)V")).iinc(step, 1);
+                    hit.set(true);
+                }
                 code.with(element);
             }
         });

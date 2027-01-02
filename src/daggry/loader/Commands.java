@@ -8,6 +8,7 @@ import com.mojang.brigadier.arguments.ArgumentType;
 import com.mojang.brigadier.builder.ArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.suggestion.SuggestionProvider;
 
 import net.minecraft.commands.CommandPermissionLevels;
 import net.minecraft.commands.CommandSourceStack;
@@ -16,16 +17,20 @@ import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.commands.arguments.item.ItemArgument;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
 
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 final class Commands {
     private static final Set<String> told = ConcurrentHashMap.newKeySet();
@@ -51,14 +56,28 @@ final class Commands {
         all.then(net.minecraft.commands.Commands.literal("reload").executes(context -> tell(context, Admin::reload)));
         all.then(net.minecraft.commands.Commands.literal("on").then(net.minecraft.commands.Commands.argument("mod", StringArgument.word())
             .executes(context -> tell(context, () -> Admin.on(StringArgument.getString(context, "mod"))))));
+        all.then(net.minecraft.commands.Commands.literal("settings").executes(context -> tell(context, Admin::settings))
+            .then(net.minecraft.commands.Commands.argument("mod", StringArgument.word()).suggests(some(context -> Choices.mods()))
+                .executes(context -> tell(context, () -> Admin.settings(context.getSource().getPlayer(), StringArgument.getString(context, "mod"))))
+                .then(net.minecraft.commands.Commands.argument("setting", StringArgument.word()).suggests(some(context -> Choices.names(StringArgument.getString(context, "mod"))))
+                    .then(net.minecraft.commands.Commands.argument("value", StringArgument.greedyString()).suggests(some(context -> Choices.values(StringArgument.getString(context, "mod"), StringArgument.getString(context, "setting"))))
+                        .executes(context -> tell(context, () -> Admin.setting(StringArgument.getString(context, "mod"), StringArgument.getString(context, "setting"), StringArgument.getString(context, "value"))))))));
         if (Mods.server()) all.requires(cheats);
         to.register(all);
     }
 
     private static int tell(CommandContext<CommandSourceStack> context, Supplier<String> text) {
         if (!Admin.allowed(context.getSource())) return fail(context.getSource(), "only the host can use that");
-        context.getSource().sendSystemMessage(Component.literal(text.get()));
+        String said = text.get();
+        if (said != null) context.getSource().sendSystemMessage(Component.literal(said));
         return 1;
+    }
+
+    private static SuggestionProvider<CommandSourceStack> some(Function<CommandContext<?>, Stream<String>> all) {
+        return SuggestionProviders.serverOnly((server, context, to) -> {
+            if (Admin.allowed(context.getSource().entity() instanceof ServerPlayer player ? player : null)) all.apply(context).filter(one -> one.toLowerCase(java.util.Locale.ROOT).startsWith(to.getRemainingLowerCase())).forEach(to::suggest);
+            return to.buildFuture();
+        });
     }
 
     private static ArgumentBuilder<CommandSourceStack, ?> build(ModCommand.Node node, Set<String> before) {

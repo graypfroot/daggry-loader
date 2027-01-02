@@ -3,6 +3,7 @@ package daggry.loader;
 import daggry.api.Block;
 import daggry.api.Data;
 import daggry.api.PlacedBlock;
+import daggry.api.Slots;
 
 import com.google.gson.JsonObject;
 
@@ -11,6 +12,7 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -22,6 +24,7 @@ final class Spot implements PlacedBlock {
     private final BlockPos at;
     private final BlockState was;
     private final JsonObject left;
+    private Box last;
     Boolean edge;
 
     Spot(LoadedMod mod, ServerLevel level, BlockPos at, BlockState was, JsonObject left) {
@@ -66,10 +69,18 @@ final class Spot implements PlacedBlock {
     @Override
     public boolean is(String block) {
         int open = block.indexOf('[');
-        if (open < 0) return PlacedBlock.super.is(block);
-        if (!PlacedBlock.super.is(block.substring(0, open))) return false;
+        boolean group = block.startsWith("#");
+        String name = open < 0 ? block : block.substring(0, open);
+        if (!(group ? Groups.in(BuiltInRegistries.BLOCK, was.getBlock(), name, "blocks") : PlacedBlock.super.is(name))) return false;
+        if (open < 0) return true;
         BlockState now = now();
-        return read(block).properties().entrySet().stream().allMatch(one -> now.getValue(one.getKey()).equals(one.getValue()));
+        try {
+            return read(group ? Bits.id(was.getBlock()) + block.substring(open) : block).properties().entrySet().stream().allMatch(one -> now.getValue(one.getKey()).equals(one.getValue()));
+        } catch (IllegalArgumentException wrong) {
+            if (!group) throw wrong;
+            Groups.tell(block, wrong.getMessage());
+            return false;
+        }
     }
 
     @Override
@@ -129,5 +140,24 @@ final class Spot implements PlacedBlock {
     @Override
     public String toString() {
         return id();
+    }
+
+    private Box last() {
+        ModMenu look = Body.block(was).inside;
+        if (last == null) last = new Box(look == null ? 0 : look.slots(), look, left.getAsJsonObject("slots"), () -> {});
+        return last.gone ? null : last;
+    }
+
+    void spill() {
+        if (last != null || left.has("slots")) Spots.spill(level, at, id(), last());
+    }
+
+    @Override
+    public Slots slots() {
+        ModBlock block = Body.block(was);
+        if (block == null || !block.mod.id.equals(mod.id)) throw new IllegalArgumentException("slots() only works on blocks from this mod, not " + id());
+        if (block.inside == null) throw new IllegalArgumentException(id() + " has no slots()");
+        BlockPos base = Body.upper(was) ? at.below() : at;
+        return new Held(() -> left != null ? last() : closed() || level.getBlockState(base).getBlock() != was.getBlock() ? null : Spots.box(level, base), null);
     }
 }

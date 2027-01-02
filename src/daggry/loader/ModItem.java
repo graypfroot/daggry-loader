@@ -151,6 +151,15 @@ final class ModItem implements Item {
         throw new IllegalArgumentException(what + " has to be " + plain(least) + " to " + plain(most) + ", not " + plain(value));
     }
 
+    static <T> T given(T value, String problem) {
+        if (value == null) throw new IllegalArgumentException(problem);
+        return value;
+    }
+
+    static String text(String what, String text) {
+        return given(text, what + " is null, use \"\" for none");
+    }
+
     private static String plain(double value) {
         return value == Math.rint(value) && Math.abs(value) < 1e15 ? Long.toString((long) value) : Double.toString(value);
     }

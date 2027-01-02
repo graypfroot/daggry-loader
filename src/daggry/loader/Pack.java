@@ -69,7 +69,7 @@ final class Pack implements PackResources {
     }
 
     private void pictures(LoadedMod mod, List<PackResources> others) {
-        if (mod.items.isEmpty() && mod.blocks.isEmpty() && mod.keys.isEmpty()) return;
+        if (mod.items.isEmpty() && mod.blocks.isEmpty() && mod.keys.isEmpty() && mod.noises.isEmpty()) return;
         JsonObject names = new JsonObject();
         if (!mod.keys.isEmpty()) names.addProperty("key.category." + mod.id + ".keys", LoadedMod.title(mod.id));
         for (ModKey key : mod.keys) names.addProperty(key.label(), key.name);
@@ -90,6 +90,7 @@ final class Pack implements PackResources {
         }
         for (var made : List.of(shapes.files, figures.files)) made.forEach((path, json) -> text(mod.id, path + ".json", json.toString()));
         for (var drawn : List.of(shapes.pictures, figures.pictures)) drawn.forEach((path, file) -> files.put(Identifier.fromNamespaceAndPath(mod.id, "textures/" + path + ".png"), IoSupplier.create(file)));
+        Noises.pack(mod, names, (path, json) -> text(mod.id, path + ".json", json), (path, source) -> files.put(Identifier.fromNamespaceAndPath(mod.id, path), source::open));
         text(mod.id, "lang/en_us.json", names.toString());
     }
 

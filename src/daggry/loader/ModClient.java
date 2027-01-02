@@ -28,7 +28,9 @@ final class ModClient implements Client {
 
         void title(String big, String small);
 
-        void sound(String sound);
+        void sound(LoadedMod mod, String sound, float volume, float pitch);
+
+        void draw(LoadedMod mod, String place, Drawing what);
     }
 
     final LoadedMod mod;
@@ -102,7 +104,41 @@ final class ModClient implements Client {
     }
 
     @Override
-    public void sound(String sound) {
-        screen("sound", ", use player.sound here").sound(sound);
+    public daggry.api.Setting setting(String name, boolean normal) {
+        return mod.setting(name, ModSetting.Kind.YES, normal, true);
+    }
+
+    @Override
+    public daggry.api.Setting setting(String name, int normal) {
+        return mod.setting(name, ModSetting.Kind.NUMBER, normal, true);
+    }
+
+    @Override
+    public daggry.api.Setting setting(String name, double normal) {
+        return mod.setting(name, ModSetting.Kind.DECIMAL, normal, true);
+    }
+
+    @Override
+    public daggry.api.Setting setting(String name, String normal) {
+        return mod.setting(name, ModSetting.Kind.TEXT, normal, true);
+    }
+
+    @Override
+    public void draw(String where, String text) {
+        draw(where, Drawing.text(text));
+    }
+
+    @Override
+    public void draw(String where, double part, String color) {
+        draw(where, Drawing.bar(part, color));
+    }
+
+    private void draw(String where, Drawing what) {
+        screen("draw", ", use player.draw here").draw(mod, Drawing.place(where), what);
+    }
+
+    @Override
+    public void sound(String sound, double volume, double pitch) {
+        screen("sound", ", use player.sound here").sound(mod, sound, Noises.volume(volume), Noises.pitch(pitch));
     }
 }

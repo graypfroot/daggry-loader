@@ -71,6 +71,11 @@ final class Figures {
         if (told.add(problem)) Log.bad(problem, null);
     }
 
+    private void picture(ModBlock block, String path, Path file) {
+        Shapes.check(block.id(), file, this::tell);
+        pictures.put(path, file);
+    }
+
     void block(ModBlock block) {
         String shape = block.shape(), me = block.mod.id + ":", path = block.path;
         Kind kind = KINDS.get(shape);
@@ -95,7 +100,7 @@ final class Figures {
         Path icon = block.icon();
         boolean flat = icon != null || kind.item == null;
         String shown = flat ? me + "item/" + path : me + looks.get(0).folder + name(kind.item);
-        if (icon != null) pictures.put("item/" + path, icon);
+        if (icon != null) picture(block, "item/" + path, icon);
         if (flat) files.put("models/item/" + path, flat(shape, looks, icon == null ? null : shown));
         else if (!definitions) files.put("models/item/" + path, with("parent", shown));
         if (definitions) files.put("items/" + path, parse("{'model':{'type':'minecraft:model','model':'" + shown + "'}}"));
@@ -132,7 +137,7 @@ final class Figures {
             }
             Picture picture = Picture.read(file);
             seen.merge(block, picture, (a, b) -> new Picture(false, a.holes() || b.holes(), a.glassy() || b.glassy()));
-            pictures.put(folder + one.getKey(), file);
+            picture(block, folder + one.getKey(), file);
             made.put(one.getKey(), block.mod.id + ":" + folder + one.getKey());
             if (!tall) continue;
             if (picture.tall()) this.tall.add(made.get(one.getKey()));

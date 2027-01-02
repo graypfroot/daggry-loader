@@ -4,13 +4,19 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
+import net.minecraft.util.valueproviders.UniformInt;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.WorldlyContainer;
+import net.minecraft.world.WorldlyContainerHolder;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.InsideBlockEffectApplier;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.ScheduledTickAccess;
 import net.minecraft.world.level.block.Block;
@@ -22,7 +28,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
-class Real extends Block implements Body.Made, Fallable {
+class Real extends Block implements Body.Made, Fallable, WorldlyContainerHolder {
     private final Body body;
 
     Real(Properties properties) {
@@ -53,6 +59,29 @@ class Real extends Block implements Body.Made, Fallable {
     public BlockState playerWillDestroy(Level level, BlockPos at, BlockState state, Player by) {
         Spots.mining(state, level, at, by);
         return super.playerWillDestroy(level, at, state, by);
+    }
+
+    @Override
+    protected void spawnAfterBreak(BlockState state, ServerLevel level, BlockPos at, ItemStack tool, boolean xp, Entity by) {
+        super.spawnAfterBreak(state, level, at, tool, xp, by);
+        UniformInt amount = Growing.xp(body().block, state);
+        if (xp && amount != null) tryDropExperience(level, at, tool, amount);
+    }
+
+    @Override
+    public WorldlyContainer getContainer(BlockState state, LevelAccessor level, BlockPos at) {
+        return level instanceof ServerLevel real ? Spots.box(real, at) : null;
+    }
+
+    @Override
+    protected boolean hasAnalogOutputSignal(BlockState state) {
+        return body().block.inside != null || super.hasAnalogOutputSignal(state);
+    }
+
+    @Override
+    protected int getAnalogOutputSignal(BlockState state, Level level, BlockPos at, Direction side) {
+        Box box = level instanceof ServerLevel real ? Spots.box(real, at) : null;
+        return box == null ? super.getAnalogOutputSignal(state, level, at, side) : AbstractContainerMenu.getRedstoneSignalFromContainer(box);
     }
 
     @Override

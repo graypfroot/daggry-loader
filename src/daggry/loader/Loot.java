@@ -26,16 +26,17 @@ final class Loot {
 
     JsonObject table(ModBlock block, List<ModBlock.Drop> drops) {
         String id = block.id(), shape = block.shape(), slab = shape.equals("slab") ? id : null;
+        boolean fortune = block.has("fortune");
         JsonArray pools = new JsonArray();
         JsonObject whole = Kinds.TALL.contains(shape) ? state(id, "half", "lower") : null;
         if (shape.equals("crop")) {
-            JsonObject ripe = state(id, "age", "" + RIPE), more = item(id, 1, null);
+            JsonObject ripe = state(id, "age", "" + RIPE), more = item(id, null);
             put(more, "function", bonus());
-            pools.add(pool(item(id, 1, null), null));
+            pools.add(pool(item(id, null), null));
             pools.add(pool(more, ripe));
-            for (var drop : drops) pools.add(pool(item(drop.item(), drop.count(), null), ripe));
+            for (var drop : drops) pools.add(pool(item(drop, null, false), ripe));
         } else if (block.has("silkTouch")) {
-            JsonObject itself = item(id, 1, slab);
+            JsonObject itself = item(id, slab);
             put(itself, "condition", silk);
             if (drops.isEmpty()) pools.add(pool(itself, whole));
             for (int i = 0; i < drops.size(); i++) {
@@ -43,34 +44,52 @@ final class Loot {
                 if (i > 0) put(other = typed("type", "empty"), "condition", silk);
                 JsonArray children = new JsonArray();
                 children.add(other);
-                children.add(item(drops.get(i).item(), drops.get(i).count(), slab));
+                children.add(item(drops.get(i), slab, fortune));
                 JsonObject either = typed("type", "alternatives");
                 either.add("children", children);
                 pools.add(pool(either, whole));
             }
         } else {
-            for (var drop : drops.isEmpty() ? List.of(new ModBlock.Drop(id, 1)) : drops) pools.add(pool(item(drop.item(), drop.count(), slab), whole));
+            for (var drop : drops) pools.add(pool(item(drop, slab, fortune), whole));
+            if (drops.isEmpty()) pools.add(pool(item(id, slab), whole));
         }
         JsonObject json = typed("type", "block");
         json.add("pools", pools);
         return json;
     }
 
-    private JsonObject item(String item, int count, String slab) {
+    private JsonObject item(String item, String slab) {
+        return item(new ModBlock.Drop(item, 1, 1), slab, false);
+    }
+
+    private JsonObject item(ModBlock.Drop drop, String slab, boolean fortune) {
         JsonObject entry = typed("type", "item");
-        entry.addProperty("name", item);
-        if (count > 1) put(entry, "function", count(count));
+        entry.addProperty("name", drop.item());
+        if (drop.most() > 1 || drop.least() < 1) put(entry, "function", count(drop.least(), drop.most()));
         if (slab != null) {
-            JsonObject both = count(count * 2);
+            JsonObject both = count(drop.least() * 2, drop.most() * 2);
             put(both, "condition", state(slab, "type", "double"));
             put(entry, "function", both);
+        }
+        if (fortune) {
+            JsonObject more = typed("function", "apply_bonus");
+            more.addProperty("enchantment", "minecraft:fortune");
+            more.addProperty("formula", "minecraft:ore_drops");
+            put(entry, "function", more);
         }
         return entry;
     }
 
-    private JsonObject count(int count) {
+    private JsonObject count(int least, int most) {
         JsonObject json = typed("function", "set_count");
-        json.addProperty("count", count);
+        if (least == most) json.addProperty("count", most);
+        else {
+            JsonObject range = new JsonObject();
+            range.addProperty("type", "minecraft:uniform");
+            range.addProperty("min", least);
+            range.addProperty("max", most);
+            json.add("count", range);
+        }
         return json;
     }
 

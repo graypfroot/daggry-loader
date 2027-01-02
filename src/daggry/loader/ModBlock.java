@@ -5,6 +5,7 @@ import daggry.api.BlockPlace;
 import daggry.api.BlockStep;
 import daggry.api.BlockUse;
 import daggry.api.CustomBlock;
+import daggry.api.Menu;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,11 +19,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 final class ModBlock implements CustomBlock {
-    record Drop(String item, int count) {}
+    record Drop(String item, int least, int most) {}
 
     record Beat<E>(int ticks, Consumer<E> run) {}
 
@@ -55,8 +57,10 @@ final class ModBlock implements CustomBlock {
     private final Map<String, Integer> lights = new TreeMap<>(), powers = new TreeMap<>();
     private final Map<String, StackTraceElement[]> lines = new HashMap<>();
     private Path front;
+    final Map<String, String> sounds = new ConcurrentSkipListMap<>();
     String name;
     Map<String, Object> fixed;
+    ModMenu inside;
 
     ModBlock(LoadedMod mod, String path) {
         this.mod = mod;
@@ -151,6 +155,7 @@ final class ModBlock implements CustomBlock {
         felt().forEach((name, value) -> all.append(name).append(value));
         for (String what : SEEN) if (get(what) != null) all.append(what).append((Object) get(what));
         if (!powers.isEmpty()) all.append("powers").append(powers);
+        if (has("slots")) all.append("slots");
         return all.toString();
     }
 
@@ -241,6 +246,9 @@ final class ModBlock implements CustomBlock {
         return all.stream().anyMatch(file -> Picture.read(file).clear());
     }
 
+    static final List<String> SOUNDS = List.of("break", "place", "step", "hit", "fall");
+    static final int MOST_DROPS = 99, MOST_XP = 1000;
+
     void check() {
         String shape = (String) set.getOrDefault("shape", "cube");
         String like = (String) set.get("like");
@@ -261,6 +269,11 @@ final class ModBlock implements CustomBlock {
         only("silkTouch", !shape.equals("crop"), shape, "");
         need("grows on", Kinds.PLANTS.contains(shape), "needs shape(\"plant\"), shape(\"tall_plant\") or shape(\"crop\") for growsOn()");
         need("sides", !FLAT.contains(shape), "has only one picture with shape(\"" + shape + "\"), use texture(\"" + path + ".png\")");
+        need("fortune", !shape.equals("crop"), "doesn't need fortune() with shape(\"crop\"), crops already have it");
+        need("fortune", !drops.isEmpty(), "needs drops() for fortune(), without it the block drops itself");
+        need("name", !has("slots") || name != null, "needs a name for its slots(), this one is null");
+        if (has("slots")) inside = get("slots") instanceof ModMenu menu ? menu : ModMenu.chest(mod, name, get("slots"));
+        need("slots", inside == null || inside.slots() > 0, "can't keep anything, its menu has no slot()");
         need("unbreakable", !has("hardness"), "can't have both unbreakable() and hardness()");
         need("unbreakable", !has("tool"), "can't have both unbreakable() and tool()");
         List<String> gives = new ArrayList<>(List.of("power"));
@@ -423,15 +436,60 @@ final class ModBlock implements CustomBlock {
 
     @Override
     public CustomBlock sound(String sound) {
+        if (Noises.own(sound)) return sound("break", sound).sound("place", sound);
+        Noises.check(mod, sound);
         return set("sound", ModRecipe.full(sound));
     }
 
     @Override
-    public CustomBlock drops(String item, int count) {
+    public CustomBlock drops(String item, int least, int most) {
         changed("drops");
-        if (count < 1) throw new IllegalArgumentException("can't drop " + count + " of " + item);
-        drops.add(new Drop(ModRecipe.full(item), count));
+        if (least == most && least < 1) throw new IllegalArgumentException("can't drop " + least + " of " + item);
+        int[] count = range("drops", least, most, 1, least == most ? most : MOST_DROPS);
+        drops.add(new Drop(ModRecipe.full(item), count[0], count[1]));
         return this;
+    }
+
+    static int[] range(String what, int least, int most, int smallest, int biggest) {
+        if (least > most) throw new IllegalArgumentException(what + " goes from the least to the most, not from " + least + " to " + most);
+        if (least < 0 || most < smallest || most > biggest) throw new IllegalArgumentException(what + " can be " + smallest + " to " + biggest + ", not " + (least == most ? least : least + " to " + most));
+        return new int[] {least, most};
+    }
+
+    @Override
+    public CustomBlock fortune() {
+        return set("fortune", true);
+    }
+
+    @Override
+    public CustomBlock xp(int least, int most) {
+        return set("xp", range("xp", least, most, 0, MOST_XP));
+    }
+
+    @Override
+    public CustomBlock slots(int size) {
+        return set("slots", ModMenu.size(size));
+    }
+
+    @Override
+    public CustomBlock slots(Menu menu) {
+        return set("slots", ModItem.given(menu, "slots() got null instead of a menu, make the menu first"));
+    }
+
+    @Override
+    public CustomBlock sound(String when, String sound) {
+        if (!SOUNDS.contains(when)) throw new IllegalArgumentException("a block's sound has to be one of " + String.join(", ", SOUNDS) + ", not " + when);
+        Noises.check(mod, sound);
+        sounds.put(when, sound);
+        return changed("sound " + when);
+    }
+
+    Map<String, String> noises() {
+        ModBlock base = has("sound") ? null : base();
+        if (base == null) return sounds;
+        Map<String, String> all = new TreeMap<>(base.noises());
+        all.putAll(sounds);
+        return all;
     }
 
     @Override

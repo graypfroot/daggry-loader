@@ -10,7 +10,9 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSoundEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
+import net.minecraft.network.protocol.game.ClientboundStopSoundPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundSource;
@@ -114,9 +116,100 @@ final class Person extends Being implements Player {
     }
 
     @Override
-    public void sound(String sound) {
+    public void bar(String text, double part, String color) {
+        double full = Drawing.part(part);
+        Colors.bar(color);
+        ModItem.text("the text of a bar", text);
+        if (!gone()) Shown.bar(mod, player(), text, full, color);
+    }
+
+    @Override
+    public void hideBar() {
+        if (!gone()) Shown.hideBar(mod, player());
+    }
+
+    @Override
+    public void draw(String where, String text) {
+        draw(where, Drawing.text(text));
+    }
+
+    @Override
+    public void draw(String where, double part, String color) {
+        draw(where, Drawing.bar(part, color));
+    }
+
+    private void draw(String where, Drawing what) {
+        String place = Drawing.place(where);
+        if (!gone()) Shown.draw(mod, player(), place, what);
+    }
+
+    @Override
+    public void stopSound(String sound) {
         if (gone()) return;
-        player().connection.send(new ClientboundSoundPacket(Bits.sound(sound), SoundSource.PLAYERS, player().getX(), player().getY(), player().getZ(), 1, 1, player().getRandom().nextLong()));
+        player().connection.send(new ClientboundStopSoundPacket(Bits.key(Noises.id(mod, sound)), null));
+    }
+
+    @Override
+    public void music(String sound) {
+        if (!gone()) tune(Noises.id(mod, sound));
+    }
+
+    @Override
+    public void stopMusic() {
+        if (!gone()) tune(null);
+    }
+
+    private void tune(String id) {
+        Noises.music(mod, player.getUUID(), id);
+        if (Hello.friend(player.getUUID())) player().connection.send(Wire.down(id == null ? "music" : "music/" + id.replace(':', '/')));
+    }
+
+    @Override
+    public void open(daggry.api.Menu menu) {
+        if (!gone()) Opened.open(player(), (ModMenu) menu, null);
+    }
+
+    @Override
+    public void open(daggry.api.Menu menu, daggry.api.Slots slots) {
+        if (!gone()) Opened.open(player(), (ModMenu) menu, ((Held) slots).all());
+    }
+
+    @Override
+    public void open(String title, daggry.api.Slots slots) {
+        if (slots.size() > 0) open(ModMenu.chest(mod, title, slots.size()), slots);
+    }
+
+    @Override
+    public boolean open(daggry.api.Window window) {
+        return !gone() && Windows.show(player(), (ModWindow) window);
+    }
+
+    @Override
+    public boolean ask(String question, java.util.function.Consumer<String> answer) {
+        ModWindow window = new ModWindow(mod, ModItem.text("the question", question));
+        window.asks = true;
+        return open(window.input("answer", "").button("OK", e -> answer.accept(e.text("answer"))));
+    }
+
+    @Override
+    public void close() {
+        if (gone()) return;
+        Windows.close(player());
+        if (player().containerMenu != player().inventoryMenu) player().closeContainer();
+    }
+
+    @Override
+    public daggry.api.Slots slots(String name, int size) {
+        return new Held(Saves.box(mod, player.getUUID().toString(), ModItem.given(name, ModMenu.NAMELESS), size), null);
+    }
+
+    @Override
+    public void sound(String sound, double volume, double pitch) {
+        if (gone()) return;
+        var event = Noises.of(mod, sound);
+        float loud = Noises.volume(volume), high = Noises.pitch(pitch);
+        long seed = player().getRandom().nextLong();
+        player().connection.send(Noises.follows(mod, sound) ? new ClientboundSoundEntityPacket(event, SoundSource.PLAYERS, player(), loud, high, seed) : new ClientboundSoundPacket(event, SoundSource.PLAYERS, player().getX(), player().getY(), player().getZ(), loud, high, seed));
     }
 
     @Override
