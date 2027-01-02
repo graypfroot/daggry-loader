@@ -45,6 +45,8 @@ final class Patcher implements ClassFileTransformer {
         tell("net/minecraft/world/entity/LivingEntity", "die", "(Lnet/minecraft/world/damagesource/DamageSource;)V", "net/minecraft/world/entity/LivingEntity", "died"),
         tell("net/minecraft/server/level/ServerPlayer", "die", "(Lnet/minecraft/world/damagesource/DamageSource;)V", "net/minecraft/world/entity/LivingEntity", "died"),
         damage("net/minecraft/world/entity/LivingEntity", "hurtServer", "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z", "hurt"),
+        swapCall("net/minecraft/world/entity/LivingEntity", "trapdoorUsableAsLadder", "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Z",
+            "net/minecraft/world/level/block/state/BlockState", "is", "ladder"),
         tellAfter("net/minecraft/server/players/PlayerList", "placeNewPlayer",
             "(Lnet/minecraft/network/Connection;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/server/network/CommonListenerCookie;)V", "joined"),
         tell("net/minecraft/server/players/PlayerList", "remove", "(Lnet/minecraft/server/level/ServerPlayer;)V", "net/minecraft/server/players/PlayerList", "left"),
@@ -80,6 +82,16 @@ final class Patcher implements ClassFileTransformer {
         stopIf("net/minecraft/server/network/ServerGamePacketListenerImpl", "handleCustomPayload", "(Lnet/minecraft/network/protocol/common/ServerboundCustomPayloadPacket;)V", "arrived"),
         atStart("net/minecraft/client/Minecraft", "tick", "()V", "tick"),
         atEnd("net/minecraft/server/level/ServerLevel", "tick", "(Ljava/util/function/BooleanSupplier;)V", "levelTicked", "net/minecraft/server/level/ServerLevel"),
+        afterCall("net/minecraft/world/level/chunk/LevelChunk", "setBlockState", "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;I)Lnet/minecraft/world/level/block/state/BlockState;",
+            "net/minecraft/world/level/chunk/LevelChunkSection", "setBlockState", "changed"),
+        beforeCall("net/minecraft/world/level/block/piston/PistonBaseBlock", "moveBlocks", "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;Z)Z",
+            "net/minecraft/world/level/Level", "setBlockEntity", "pushed"),
+        tell("net/minecraft/server/level/ServerLevel", "startTickingChunk", "(Lnet/minecraft/world/level/chunk/LevelChunk;)V", "net/minecraft/server/level/ServerLevel", "started"),
+        beforeReturn("net/minecraft/world/level/chunk/storage/SerializableChunkData", "copyOf", "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;)Lnet/minecraft/world/level/chunk/storage/SerializableChunkData;",
+            "chunkSaved", 1, "net/minecraft/world/level/chunk/ChunkAccess"),
+        beforeReturn("net/minecraft/world/level/chunk/storage/SerializableChunkData", "read",
+            "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/ai/village/poi/PoiManager;Lnet/minecraft/world/level/chunk/storage/RegionStorageInfo;Lnet/minecraft/world/level/ChunkPos;)Lnet/minecraft/world/level/chunk/ProtoChunk;",
+            "chunkLoaded", 0, "net/minecraft/world/level/chunk/storage/SerializableChunkData"),
         stopIf("net/minecraft/server/network/ServerCommonPacketListenerImpl", "handlePong", "(Lnet/minecraft/network/protocol/common/ServerboundPongPacket;)V", "pong"),
         hide("net/minecraft/world/entity/Entity"),
         hide("net/minecraft/server/level/ServerPlayer"),
@@ -199,6 +211,37 @@ final class Patcher implements ClassFileTransformer {
                 code.dup().invokestatic(HOOKS, hook, MethodTypeDesc.of(ConstantDescs.CD_void, i.typeSymbol().returnType()));
                 hit.set(true);
             }
+        });
+    }
+
+    private static Patch beforeCall(String owner, String method, String desc, String callOwner, String call, String hook) {
+        return new Patch(owner, method, desc, hit -> (code, element) -> {
+            if (element instanceof InvokeInstruction i && i.name().equalsString(call) && i.owner().asInternalName().equals(callOwner)) {
+                code.dup2().invokestatic(hooks(owner), hook, i.typeSymbol().insertParameterTypes(0, i.owner().asSymbol()));
+                hit.set(true);
+            }
+            code.with(element);
+        });
+    }
+
+    private static Patch afterCall(String owner, String method, String desc, String callOwner, String call, String hook) {
+        MethodTypeDesc type = MethodTypeDesc.ofDescriptor(desc);
+        return new Patch(owner, method, desc, hit -> (code, element) -> {
+            code.with(element);
+            if (element instanceof InvokeInstruction i && i.name().equalsString(call) && i.owner().asInternalName().equals(callOwner)) {
+                everything(code.dup(), type).invokestatic(hooks(owner), hook, type.insertParameterTypes(0, i.typeSymbol().returnType(), ClassDesc.ofInternalName(owner)).changeReturnType(ConstantDescs.CD_void));
+                hit.set(true);
+            }
+        });
+    }
+
+    private static Patch beforeReturn(String owner, String method, String desc, String hook, int slot, String kind) {
+        return new Patch(owner, method, desc, hit -> (code, element) -> {
+            if (element instanceof ReturnInstruction) {
+                code.dup().aload(slot).invokestatic(hooks(owner), hook, MethodTypeDesc.of(ConstantDescs.CD_void, MethodTypeDesc.ofDescriptor(desc).returnType(), ClassDesc.ofInternalName(kind)));
+                hit.set(true);
+            }
+            code.with(element);
         });
     }
 

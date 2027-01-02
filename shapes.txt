@@ -1,0 +1,16 @@
+Button ButtonBlock Blocks.set(), Blocks.ticks(), properties
+Carpet CarpetBlock properties
+Crop CropBlock properties
+Door DoorBlock Blocks.set(), properties
+Fence FenceBlock properties
+FenceGate FenceGateBlock Blocks.gate(), properties
+Ladder LadderBlock properties
+Pane IronBarsBlock properties
+Pillar RotatedPillarBlock properties
+Plant VegetationBlock properties
+PressurePlate PressurePlateBlock Blocks.set(), properties
+Slab SlabBlock properties
+Stairs StairBlock net.minecraft.world.level.block.Blocks.STONE.defaultBlockState(), properties
+TallPlant DoublePlantBlock properties
+Trapdoor TrapDoorBlock Blocks.set(), properties
+Wall WallBlock properties

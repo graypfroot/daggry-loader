@@ -80,6 +80,10 @@ final class ModRecipe implements Recipe {
             if (loose.size() != 2) throw new IllegalArgumentException(name + " needs from() twice, first what gets upgraded and then what it costs");
             return;
         }
+        if (kind.equals("stonecutting")) {
+            if (rows != null || !letters.isEmpty() || loose.size() != 1) throw new IllegalArgumentException(name + " is for the stonecutter, it needs from() once and no shape()");
+            return;
+        }
         if (rows == null) {
             if (!letters.isEmpty()) throw new IllegalArgumentException(name + " uses with() but has no shape()");
             if (loose.isEmpty()) throw new IllegalArgumentException(name + " has no ingredients");
@@ -111,8 +115,10 @@ final class ModRecipe implements Recipe {
             json.addProperty("addition", loose.get(1));
         } else if (!kind.equals("crafting")) {
             json.addProperty("ingredient", loose.get(0));
-            json.addProperty("cookingtime", kind.equals("campfire_cooking") ? 600 : 200);
-            json.addProperty("experience", 0.1);
+            if (!kind.equals("stonecutting")) {
+                json.addProperty("cookingtime", kind.equals("campfire_cooking") ? 600 : 200);
+                json.addProperty("experience", 0.1);
+            }
         } else if (rows == null) {
             JsonArray all = new JsonArray();
             loose.forEach(all::add);

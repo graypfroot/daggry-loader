@@ -27,7 +27,8 @@ class Build {
         Path apiOut = out.resolve("api"), loaderOut = out.resolve("loader");
         compile(api.resolve("src"), apiOut, "");
         libs.add(apiOut.toString());
-        compile(here.resolve("src"), loaderOut, String.join(java.io.File.pathSeparator, libs));
+        Path shapes = shapes(here.resolve("shapes.txt"), here.resolve("src/daggry/loader/Real.java"), out.resolve("shapes"));
+        compile(here.resolve("src"), loaderOut, String.join(java.io.File.pathSeparator, libs), shapes);
 
         Manifest plain = new Manifest();
         plain.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
@@ -60,9 +61,22 @@ class Build {
         return os.contains("mac") ? Path.of(home, "Library/Application Support/minecraft") : Path.of(home, ".minecraft");
     }
 
-    static void compile(Path src, Path out, String cp) throws Exception {
+    static Path shapes(Path list, Path real, Path to) throws Exception {
+        String text = Files.readString(real);
+        Files.createDirectories(to);
+        for (String line : Files.readAllLines(list)) {
+            String[] shape = line.split(" ", 3);
+            Files.writeString(to.resolve("Real" + shape[0] + ".java"), text.replace("class Real extends Block", "class Real" + shape[0] + " extends net.minecraft.world.level.block." + shape[1])
+                .replace("Real(Properties properties)", "Real" + shape[0] + "(Properties properties)").replace("super(properties)", "super(" + shape[2] + ")"));
+        }
+        return to;
+    }
+
+    static void compile(Path src, Path out, String cp, Path... more) throws Exception {
         List<String> args = new ArrayList<>(List.of("-d", out.toString(), "-cp", cp, "-proc:none", "--release", "25"));
-        try (Stream<Path> files = Files.walk(src)) {
+        List<Path> all = new ArrayList<>(List.of(more));
+        all.add(src);
+        for (Path dir : all) try (Stream<Path> files = Files.walk(dir)) {
             files.map(Path::toString).filter(f -> f.endsWith(".java")).forEach(args::add);
         }
         if (ToolProvider.getSystemJavaCompiler().run(null, null, null, args.toArray(String[]::new)) != 0) System.exit(1);

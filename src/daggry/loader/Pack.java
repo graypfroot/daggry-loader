@@ -13,6 +13,7 @@ import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.metadata.MetadataSectionType;
 import net.minecraft.server.packs.repository.PackSource;
 import net.minecraft.server.packs.resources.IoSupplier;
+import net.minecraft.world.level.block.Block;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -20,8 +21,6 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -44,7 +43,7 @@ final class Pack implements PackResources {
             if (type == PackType.CLIENT_RESOURCES) pictures(mod, others);
             else {
                 recipes(mod, others);
-                drops(mod);
+                drops(mod, others);
             }
         }
         if (type == PackType.SERVER_DATA) {
@@ -74,20 +73,14 @@ final class Pack implements PackResources {
         JsonObject names = new JsonObject();
         if (!mod.keys.isEmpty()) names.addProperty("key.category." + mod.id + ".keys", LoadedMod.title(mod.id));
         for (ModKey key : mod.keys) names.addProperty(key.label(), key.name);
+        Figures figures = new Figures(path -> vanilla(others, path), true);
         for (ModBlock block : mod.blocks) {
-            String model = mod.id + ":block/" + block.path;
-            JsonObject sides = new JsonObject();
-            block.textures.forEach((side, file) -> {
-                sides.addProperty(side, model + "/" + side);
-                picture(block.id(), mod.id, "textures/block/" + block.path + "/" + side + ".png", file);
-            });
-            JsonObject json = new JsonObject();
-            json.addProperty("parent", "minecraft:block/" + (sides.has("all") ? "cube_all" : "cube_bottom_top"));
-            json.add("textures", sides);
-            text(mod.id, "models/block/" + block.path + ".json", json.toString());
-            text(mod.id, "blockstates/" + block.path + ".json", "{\"variants\":{\"\":{\"model\":\"" + model + "\"}}}");
-            text(mod.id, "items/" + block.path + ".json", "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"" + model + "\"}}");
             names.addProperty("block." + mod.id + "." + block.path, block.name);
+            try {
+                figures.block(block);
+            } catch (RuntimeException error) {
+                Log.bad("couldn't make the pictures of " + block.id(), error);
+            }
         }
         Shapes shapes = new Shapes(path -> vanilla(others, path), true);
         for (ModItem item : mod.items) {
@@ -95,8 +88,8 @@ final class Pack implements PackResources {
             names.addProperty("item." + mod.id + "." + item.path, item.name);
             if (ModItem.WORN.contains(item.kind())) worn(item, others);
         }
-        shapes.files.forEach((path, json) -> text(mod.id, path + ".json", json.toString()));
-        shapes.pictures.forEach((path, file) -> files.put(Identifier.fromNamespaceAndPath(mod.id, "textures/" + path + ".png"), IoSupplier.create(file)));
+        for (var made : List.of(shapes.files, figures.files)) made.forEach((path, json) -> text(mod.id, path + ".json", json.toString()));
+        for (var drawn : List.of(shapes.pictures, figures.pictures)) drawn.forEach((path, file) -> files.put(Identifier.fromNamespaceAndPath(mod.id, "textures/" + path + ".png"), IoSupplier.create(file)));
         text(mod.id, "lang/en_us.json", names.toString());
     }
 
@@ -132,7 +125,7 @@ final class Pack implements PackResources {
     private void fuels() {
         for (LoadedMod mod : Mods.all) {
             for (ModItem item : mod.items) fuel(item.id(), item.get("fuel"));
-            for (ModBlock block : mod.blocks) fuel(block.id(), block.fuel);
+            for (ModBlock block : mod.blocks) fuel(block.id(), block.get("fuel"));
         }
     }
 
@@ -154,44 +147,22 @@ final class Pack implements PackResources {
         }
     }
 
-
-    private void picture(String id, String mod, String path, Path file) {
-        if (Files.isRegularFile(file)) files.put(Identifier.fromNamespaceAndPath(mod, path), IoSupplier.create(file));
-        else Log.bad(id + " has no picture, looked for " + file, null);
-    }
-
-    private void drops(LoadedMod mod) {
+    private void drops(LoadedMod mod, List<PackResources> others) {
         for (ModBlock block : mod.blocks) {
-            JsonArray pools = new JsonArray();
+            List<ModBlock.Drop> drops = new ArrayList<>();
             for (var drop : block.drops) {
-                if (Items.exists(drop.item())) pools.add(pool(drop));
+                if (Items.exists(drop.item())) drops.add(drop);
                 else if (told.add(block.id() + drop.item())) Log.bad(block.id() + " can't drop " + drop.item() + ", no item called that", null);
             }
-            if (pools.isEmpty()) pools.add(pool(new ModBlock.Drop(block.id(), 1)));
-            JsonObject json = new JsonObject();
-            json.addProperty("type", "minecraft:block");
-            json.add("pools", pools);
-            text(mod.id, "loot_table/blocks/" + block.path + ".json", json.toString());
+            List<String> ground = block.get("grows on");
+            if (ground != null) for (String one : ground) {
+                boolean tag = one.startsWith("#");
+                Identifier file = tag ? Identifier.tryParse(one.substring(1).replace(":", ":tags/block/") + ".json") : null;
+                if (tag ? file != null && others.stream().anyMatch(pack -> pack.getResource(PackType.SERVER_DATA, file) != null) : Bits.exists("block", one)) continue;
+                if (told.add(block.id() + one)) Log.bad(block.id() + " can't grow on " + one + ", no " + (tag ? "tag" : "block") + " called that", null);
+            }
+            text(mod.id, "loot_table/blocks/" + block.path + ".json", new Loot(Loot.NAMED).table(block, drops).toString());
         }
-    }
-
-    private static JsonObject pool(ModBlock.Drop drop) {
-        JsonObject entry = new JsonObject();
-        entry.addProperty("type", "minecraft:item");
-        entry.addProperty("name", drop.item());
-        if (drop.count() > 1) {
-            JsonObject count = new JsonObject();
-            count.addProperty("type", "minecraft:set_count");
-            count.addProperty("count", drop.count());
-            entry.add("modifier", list(count));
-        }
-        JsonObject condition = new JsonObject();
-        condition.addProperty("type", "minecraft:survives_explosion");
-        JsonObject pool = new JsonObject();
-        pool.addProperty("rolls", 1);
-        pool.add("condition", condition);
-        pool.add("entries", list(entry));
-        return pool;
     }
 
     private static JsonArray list(JsonObject one) {
@@ -210,21 +181,34 @@ final class Pack implements PackResources {
             JsonArray in = new JsonArray();
             for (ModBlock block : Mods.all.stream().flatMap(mod -> mod.blocks.stream()).toList()) {
                 boolean fits;
-                if (block.tool != null) {
-                    fits = tag.equals("mineable/" + block.tool) || tag.equals("needs_" + block.level + "_tool");
-                } else if (block.like != null) {
+                if (block.get("tool") != null) {
+                    fits = tag.equals("mineable/" + block.get("tool")) || tag.equals("needs_" + block.get("tool level") + "_tool");
+                } else if (block.like() != null) {
                     if (like == null) blocksIn("minecraft:" + tag, others, like = new HashSet<>(), new HashSet<>());
-                    fits = like.contains(block.like);
+                    fits = like.contains(block.like());
                 } else {
                     fits = false;
                 }
                 if (fits) in.add(block.id());
             }
             if (in.isEmpty()) continue;
-            JsonObject json = new JsonObject();
-            json.add("values", in);
-            text("minecraft", "tags/block/" + tag + ".json", json.toString());
+            tag(tag, in);
         }
+        Map<String, JsonArray> kinds = new TreeMap<>();
+        for (Block real : Blocks.made) {
+            Body body = Body.of(real);
+            List<String> all = Kinds.tags(body.block, Blocks.wood(body.block));
+            if (body.clear) all.add("impermeable");
+            all.add(real.defaultBlockState().isSolid() ? "blocks_motion_no_leaves" : "washed_away_by_fluids");
+            for (String tag : all) kinds.computeIfAbsent(tag, t -> new JsonArray()).add(body.block.id());
+        }
+        kinds.forEach(this::tag);
+    }
+
+    private void tag(String tag, JsonArray in) {
+        JsonObject json = new JsonObject();
+        json.add("values", in);
+        text("minecraft", "tags/block/" + tag + ".json", json.toString());
     }
 
     private static void blocksIn(String tag, List<PackResources> others, Set<String> found, Set<String> seen) {

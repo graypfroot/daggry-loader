@@ -10,6 +10,7 @@ import java.lang.reflect.Method;
 import java.net.JarURLConnection;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -157,7 +158,7 @@ final class Mods {
         Path out = cache.resolve(HexFormat.of().formatHex(hash.digest(), 0, 12));
         Path done = out.resolve("done");
         used.add(out);
-        if (Files.exists(done)) return out;
+        if (Files.exists(done) && Files.readString(done, StandardCharsets.ISO_8859_1).equals(sum(out))) return out;
 
         JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
         if (javac == null) throw new Broken("this java has no compiler, use the one minecraft comes with");
@@ -173,8 +174,16 @@ final class Mods {
                 if (e.getKind() == Diagnostic.Kind.ERROR) text.append("\n  line ").append(e.getLineNumber()).append(": ").append(e.getMessage(null).replace("\n", "\n    "));
             throw new Broken(text.toString());
         }
-        Files.createFile(done);
+        Files.writeString(done, sum(out));
         return out;
+    }
+
+    private static String sum(Path classes) throws Exception {
+        MessageDigest sum = MessageDigest.getInstance("SHA-256");
+        try (Stream<Path> files = Files.walk(classes)) {
+            for (Path file : files.filter(f -> f.toString().endsWith(".class")).sorted().toList()) sum.update(Files.readAllBytes(file));
+        }
+        return HexFormat.of().formatHex(sum.digest());
     }
 
     private static URLClassLoader loader(Path file, Path classes) throws IOException {
@@ -198,6 +207,7 @@ final class Mods {
             throw error.getCause();
         }
         for (ModItem item : mod.items) item.check();
+        for (ModBlock block : mod.blocks) block.check();
         for (ModRecipe recipe : mod.recipes) recipe.check();
         mod.loaded = true;
         return mod;

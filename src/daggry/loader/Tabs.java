@@ -1,6 +1,7 @@
 package daggry.loader;
 
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -15,7 +16,10 @@ final class Tabs {
     static void fill(CreativeModeTab tab, List<Collection<ItemStack>> lists) {
         if (tab.getType() != CreativeModeTab.Type.CATEGORY) return;
         String name = String.valueOf(BuiltInRegistries.CREATIVE_MODE_TAB.getKey(tab));
-        if (name.equals("minecraft:building_blocks")) for (Item block : Items.blocks) if (Side.now.offers(Bits.id(block))) for (var shown : lists) shown.add(new ItemStack(block));
+        for (Item item : Items.blocks) {
+            if (!(item instanceof BlockItem one) || !name.equals(Kinds.tab(Body.of(one.getBlock()).shape)) || !Side.now.offers(Bits.id(item))) continue;
+            for (var shown : lists) shown.add(new ItemStack(item));
+        }
         for (Item item : Items.made) {
             if (!Side.now.offers(Bits.id(item))) continue;
             Item like = Items.behind(item);

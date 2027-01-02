@@ -24,6 +24,7 @@ final class Admin {
         LoadedMod mod = Mods.byId(id);
         if (mod == null) return "no mod called " + id;
         mod.back();
+        Spots.reloaded();
         return mod.id + " is on";
     }
 

@@ -28,6 +28,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.BowItem;
+import net.minecraft.world.item.DoubleHighBlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemStackTemplate;
@@ -153,8 +154,9 @@ final class Items {
         for (LoadedMod mod : Mods.all) for (ModBlock block : mod.blocks) {
             var holder = Bits.item(block.id()).builtInRegistryHolder();
             Numbers live = planted.computeIfAbsent(block.id(), id -> new Numbers());
+            Integer fuel = block.get("fuel");
             DataComponentMap plain = holder.components() == live ? live.now : holder.components();
-            live.now = DataComponentMap.builder().addAll(plain).set(DataComponents.COOKING_FUEL, block.fuel == null || block.fuel == 0 ? null : fuel(block.id())).build();
+            live.now = DataComponentMap.builder().addAll(plain).set(DataComponents.COOKING_FUEL, fuel == null || fuel == 0 ? null : fuel(block.id())).build();
             holder.bindComponents(live);
         }
         for (LoadedMod mod : Mods.all) for (ModRecipe recipe : mod.recipes) {
@@ -290,7 +292,8 @@ final class Items {
         }
         for (Block block : Blocks.made) {
             ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, BuiltInRegistries.BLOCK.getKey(block));
-            BlockItem item = new BlockItem(block, new Item.Properties().setId(key).useBlockDescriptionPrefix());
+            Item.Properties properties = new Item.Properties().setId(key).useBlockDescriptionPrefix();
+            BlockItem item = Blocks.tall(block) ? new DoubleHighBlockItem(block, properties) : new BlockItem(block, properties);
             item.registerBlocks(Item.BY_BLOCK, item);
             blocks.add(Registry.register(BuiltInRegistries.ITEM, key, item));
         }
@@ -312,7 +315,7 @@ final class Items {
     }
 
     static void each(String id, int count, Consumer<ItemStack> stacks) {
-        if (count < 1) throw new IllegalArgumentException("can't make " + count + " of " + id);
+        if (count < 0) throw new IllegalArgumentException("can't make " + count + " of " + id);
         Identifier name = Identifier.tryParse(id);
         Item found = name == null ? null : BuiltInRegistries.ITEM.getOptional(name).orElse(null);
         if (found == null) throw new IllegalArgumentException("no item called " + id);

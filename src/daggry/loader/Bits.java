@@ -14,8 +14,8 @@ import net.minecraft.world.item.PlaceOnFluidBlockItem;
 import net.minecraft.world.item.SpawnEggItem;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.Registry;
 import net.minecraft.core.particles.ParticleOptions;
@@ -31,6 +31,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.tags.TagKey;
 import net.minecraft.util.Prediction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.clock.WorldClocks;
@@ -49,6 +50,8 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.phys.Vec3;
 
@@ -91,6 +94,31 @@ final class Bits {
 
     static Block block(String id) {
         return find(BuiltInRegistries.BLOCK, "block", id);
+    }
+
+    static HolderLookup<Block> blocks() {
+        return BuiltInRegistries.BLOCK;
+    }
+
+    static boolean in(BlockState state, String tag) {
+        Identifier key = key(tag);
+        return key != null && state.is(TagKey.create(Registries.BLOCK, key));
+    }
+
+    static void unsaved(LevelChunk chunk) {
+        chunk.markUnsaved();
+    }
+
+    static boolean frozen(ServerLevel level) {
+        return !level.tickRateManager().runsNormally();
+    }
+
+    static boolean empty(ServerLevel level) {
+        return false;
+    }
+
+    static int bottom(Level level) {
+        return level.getMinY();
     }
 
     static Holder<SoundEvent> sound(String id) {

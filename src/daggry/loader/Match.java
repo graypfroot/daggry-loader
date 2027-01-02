@@ -32,6 +32,7 @@ final class Match {
         JsonObject answer = new JsonObject();
         answer.addProperty("format", Hello.FORMAT);
         answer.addProperty("ok", true);
+        answer.addProperty("kinds", true);
         JsonArray mods = new JsonArray();
         for (LoadedMod mod : Mods.all) mods.add(mod.id);
         answer.add("mods", mods);
@@ -43,9 +44,9 @@ final class Match {
         warning = null;
         JsonObject all;
         Map<String, JsonObject> mods = new TreeMap<>();
-        List<String> blocks, items;
+        List<String> blocks, items, kinds;
         List<Integer> states = new ArrayList<>();
-        int firstBlock, firstItem, allStates;
+        int firstBlock, firstItem, firstState, allStates;
         boolean synced;
         String message;
         try {
@@ -54,13 +55,15 @@ final class Match {
             for (JsonElement mod : all.getAsJsonArray("mods")) mods.put(mod.getAsJsonObject().get("id").getAsString(), mod.getAsJsonObject());
             blocks = names(all.getAsJsonArray("blocks"));
             items = names(all.getAsJsonArray("items"));
+            kinds = all.has("kinds") ? texts(all.getAsJsonArray("kinds")) : null;
             for (JsonElement count : all.getAsJsonArray("states")) states.add(count.getAsInt());
             firstBlock = all.get("firstBlock").getAsInt();
             firstItem = all.get("firstItem").getAsInt();
+            firstState = all.has("firstState") ? all.get("firstState").getAsInt() : -1;
             allStates = all.get("allStates").getAsInt();
             synced = all.get("synced").getAsBoolean() && Hello.synced();
             message = all.get("message").getAsString();
-            if (states.size() != blocks.size()) throw new IllegalStateException("blocks don't add up");
+            if (states.size() != blocks.size() || kinds != null && kinds.size() != blocks.size()) throw new IllegalStateException("blocks don't add up");
         } catch (RuntimeException | StackOverflowError broken) {
             Log.bad("couldn't read what the server sent", broken);
             return "couldn't read what this server sent about its mods.";
@@ -75,14 +78,14 @@ final class Match {
         Set<String> missing = new TreeSet<>();
         for (int i = 0; i < blocks.size(); i++) {
             Block block = blockByName.get(blocks.get(i));
-            if (block == null || block.getStateDefinition().getPossibleStates().size() != states.get(i)) missing.add(mod(blocks.get(i)));
+            if (block == null || block.getStateDefinition().getPossibleStates().size() != states.get(i) || (kinds == null ? !Body.plain(block) : !kinds.get(i).equals(Body.kind(block)))) missing.add(mod(blocks.get(i)));
         }
         for (String item : items) if (!itemByName.containsKey(item)) missing.add(mod(item));
         if (!missing.isEmpty()) return missing(missing, mods) + Hello.message(message);
 
         if (!synced && !blocks.isEmpty() && Mth.ceillog2(allStates) != Mth.ceillog2(Block.BLOCK_STATE_REGISTRY.size()))
             return "you have a lot more or a lot fewer blocks from mods than this server, so they don't fit together.\ntake out the mods this server doesn't have.";
-        if (!synced && !number(blocks, firstBlock, ourBlocks, blockByName, items, firstItem, ourItems, itemByName))
+        if (!synced && !number(blocks, firstBlock, firstState, ourBlocks, blockByName, items, firstItem, ourItems, itemByName))
             return "this server counts its blocks and items differently, so your game can't read them.";
 
         Set<String> keys = new HashSet<>(), different = new TreeSet<>();
@@ -96,9 +99,14 @@ final class Match {
         return null;
     }
 
+    private static List<String> texts(JsonArray from) {
+        List<String> texts = new ArrayList<>();
+        for (JsonElement text : from) texts.add(text.getAsString());
+        return texts;
+    }
+
     private static List<String> names(JsonArray from) {
-        List<String> names = new ArrayList<>();
-        for (JsonElement name : from) names.add(name.getAsString());
+        List<String> names = texts(from);
         if (new HashSet<>(names).size() != names.size()) throw new IllegalStateException("the same name twice");
         return names;
     }
@@ -117,11 +125,10 @@ final class Match {
         return "this server needs these in your mods folder:\n\n" + Hello.list(files) + "\n\nask the server owner for the files.";
     }
 
-    private static boolean number(List<String> blocks, int firstBlock, List<Block> ourBlocks, Map<String, Block> blockByName, List<String> items, int firstItem, List<Item> ourItems, Map<String, Item> itemByName) {
+    private static boolean number(List<String> blocks, int firstBlock, int firstState, List<Block> ourBlocks, Map<String, Block> blockByName, List<String> items, int firstItem, List<Item> ourItems, Map<String, Item> itemByName) {
         int block = Hello.first(ourBlocks, BuiltInRegistries.BLOCK::getId), item = Hello.first(ourItems, BuiltInRegistries.ITEM::getId);
-        int state = Integer.MAX_VALUE;
-        for (Block one : ourBlocks) for (BlockState each : one.getStateDefinition().getPossibleStates()) state = Math.min(state, Block.BLOCK_STATE_REGISTRY.getId(each));
-        if (!blocks.isEmpty() && (block < 0 || block != firstBlock) || !items.isEmpty() && (item < 0 || item != firstItem)) return false;
+        int state = Hello.firstState(ourBlocks);
+        if (!blocks.isEmpty() && (block < 0 || block != firstBlock || firstState >= 0 && state != firstState) || !items.isEmpty() && (item < 0 || item != firstItem)) return false;
         List<Block> blockOrder = order(blocks, ourBlocks, blockByName);
         List<Item> itemOrder = order(items, ourItems, itemByName);
         if (block >= 0) {

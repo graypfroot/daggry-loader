@@ -10,7 +10,7 @@ loads minecraft mods made with [daggry-api](https://github.com/graypfroot/daggry
 - if minecraft crashes you go back to the menu instead of the desktop
 - warns you before opening a world with missing mods
 - runs on servers too. players only need it for mods with items or blocks
-- about 300 KB, no dependencies
+- about 400 KB, no dependencies
 
 java edition 26.4.1 for now.
 
@@ -22,7 +22,7 @@ windows might warn you about it because it isn't signed. if you'd rather not run
 
 ## on a server
 
-put `daggry-loader.jar` next to `server.jar` and your mods in `mods`, then run `java -jar daggry-loader.jar nogui`. needs a java 25 jdk. [more here](https://github.com/graypfroot/daggry-api/blob/main/docs/multiplayer.md).
+put `daggry-loader.jar` next to `server.jar` and your mods with their picture folders in `mods`, then run `java -jar daggry-loader.jar nogui`. needs a java 25 jdk. [more here](https://github.com/graypfroot/daggry-api/blob/main/docs/multiplayer.md).
 
 ## build
 

@@ -1,6 +1,5 @@
 package daggry.loader;
 
-import daggry.api.Block;
 import daggry.api.BlockBreak;
 import daggry.api.BlockClick;
 import daggry.api.BlockPlace;
@@ -13,11 +12,13 @@ import daggry.api.MobDeath;
 import daggry.api.MobHit;
 import daggry.api.MobKill;
 import daggry.api.Place;
+import daggry.api.PlacedBlock;
 import daggry.api.Player;
 import daggry.api.PlayerClick;
 import daggry.api.PlayerDeath;
 import daggry.api.PlayerHurt;
 import daggry.api.PlayerMove;
+import daggry.api.World;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.Connection;
@@ -150,6 +151,7 @@ public final class Events {
         if (Live.current() == null) return;
         try {
             for (ServerPlayer player : List.copyOf(server.getPlayerList().getPlayers())) left(player);
+            for (ServerLevel level : server.getAllLevels()) Spots.finish(level);
             each("when the world closed", mod -> mod.close);
         } catch (Throwable error) {
             Log.bad("something went wrong while closing the world", error);
@@ -224,6 +226,7 @@ public final class Events {
         clicks.clear();
         here.clear();
         spots.clear();
+        Spots.clear();
         Track.close();
         Moves.close();
         Walk.close();
@@ -420,15 +423,23 @@ public final class Events {
         return state.cancelled;
     }
 
-    private record Placed(Block block, Player player, Place place) implements BlockPlace {}
+    private record Placed(PlacedBlock block, Player player, Place place, World world) implements BlockPlace {}
 
     public static void placed(net.minecraft.world.level.block.Block block, Level level, BlockPos at, LivingEntity by) {
         if (!(by instanceof ServerPlayer player)) return;
-        String id = Bits.id(block);
-        fire(BlockPlace.class, "when " + id + " was placed", mod -> new Placed(() -> id, new Person(mod, player), Live.place(level, at)));
+        ServerLevel world = (ServerLevel) level;
+        BlockState state = level.getBlockState(at);
+        Function<LoadedMod, BlockPlace> make = mod -> new Placed(new Spot(mod, world, at, state, null), new Person(mod, player), Spots.place(level, at, state), new Land(mod, world));
+        String when = "when " + Bits.id(block) + " was placed";
+        ModBlock ours = Body.block(block.defaultBlockState());
+        if (ours != null && !ours.place.isEmpty()) {
+            BlockPlace event = make.apply(ours.mod);
+            for (var run : ours.place) ours.mod.run(when, () -> run.accept(event));
+        }
+        fire(BlockPlace.class, when, make);
     }
 
-    private record BlockTouch(Block block, Player player, Place place, State state) implements BlockClick {
+    private record BlockTouch(PlacedBlock block, Player player, Place place, World world, State state) implements BlockClick {
         @Override
         public void cancel() {
             state.cancelled = true;
@@ -447,9 +458,10 @@ public final class Events {
     }
 
     private static Click click(ServerPlayer player, Level level, BlockPos at) {
-        String id = Bits.id(level.getBlockState(at).getBlock());
+        ServerLevel world = (ServerLevel) level;
+        BlockState block = level.getBlockState(at);
         State state = new State();
-        fire(BlockClick.class, "when " + id + " was clicked", mod -> new BlockTouch(() -> id, new Person(mod, player), Live.place(level, at), state));
+        fire(BlockClick.class, "when " + Bits.id(block.getBlock()) + " was clicked", mod -> new BlockTouch(new Spot(mod, world, at, block, null), new Person(mod, player), Spots.place(level, at, block), new Land(mod, world), state));
         return remember(player, at, state);
     }
 
@@ -541,12 +553,7 @@ public final class Events {
         return true;
     }
 
-    private record Break(Level level, BlockPos at, Block block, Player player, State state) implements BlockBreak {
-        @Override
-        public Place place() {
-            return Live.place(level, at);
-        }
-
+    private record Break(Level level, BlockPos at, PlacedBlock block, Player player, Place place, World world, State state) implements BlockBreak {
         @Override
         public void cancel() {
             state.cancelled = true;
@@ -560,7 +567,8 @@ public final class Events {
 
     public static boolean mined(net.minecraft.world.level.block.Block block, Level level, BlockPos pos, net.minecraft.world.entity.player.Player by) {
         BlockPos at = pos.immutable();
-        String id = Bits.id(block);
+        ServerLevel world = (ServerLevel) level;
+        BlockState was = level.getBlockState(at);
         State state = new State();
         Level before = breakingIn;
         BlockPos last = breaking;
@@ -569,7 +577,7 @@ public final class Events {
         breaking = at;
         dug = false;
         try {
-            fire(BlockBreak.class, "when " + id + " was mined", mod -> new Break(level, at, () -> id, new Person(mod, by), state));
+            fire(BlockBreak.class, "when " + Bits.id(block) + " was mined", mod -> new Break(level, at, new Spot(mod, world, at, was, null), new Person(mod, by), Spots.place(level, at, was), new Land(mod, world), state));
         } finally {
             breakingIn = before;
             breaking = last;

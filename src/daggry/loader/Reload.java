@@ -1,6 +1,7 @@
 package daggry.loader;
 
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -16,6 +17,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -30,6 +32,7 @@ final class Reload {
     private static volatile Map<Path, String> known = Map.of();
     private static String pictures;
     private static String data;
+    private static final Set<String> swapped = ConcurrentHashMap.newKeySet();
 
     static synchronized void watch() {
         if (watching) return;
@@ -138,7 +141,10 @@ final class Reload {
         MinecraftServer server = Live.current();
         Executor on = server != null && server.isRunning() ? server : Side.now.main();
         CompletableFuture.runAsync(() -> {
-            for (Path file : sources) swap(file, compiled.get(file));
+            if (server != null && server.isRunning()) for (ServerLevel level : server.getAllLevels()) Spots.finish(level);
+            swapped.clear();
+            for (Path file : sources) if (!compiled.containsKey(file)) swap(file, null);
+            for (Path file : sources) if (compiled.containsKey(file)) swap(file, compiled.get(file));
         }, on).thenComposeAsync(done -> refresh(), Side.now.main()).get(60, TimeUnit.SECONDS);
     }
 
@@ -170,6 +176,7 @@ final class Reload {
         for (LoadedMod mod : fresh) {
             LoadedMod old = Mods.byId(mod.id);
             Set<String> later = mod.takeOver(old);
+            swapped.add(mod.id);
             if (old == null) {
                 Mods.all.add(mod);
             } else {
@@ -184,6 +191,7 @@ final class Reload {
             if (Live.current() != null) for (Runnable run : mod.open) mod.run("while it was reloading", run);
         }
         Packets.refresh();
+        Spots.reloaded();
     }
 
     private static CompletableFuture<Void> refresh() {
@@ -195,7 +203,12 @@ final class Reload {
                 .thenCompose(reload -> reload)
                 .thenRunAsync(() -> server.getPlayerList().getPlayers().forEach(server.getCommands()::sendCommands), server));
         }
-        if (!newPictures.equals(pictures)) waiting.add(Side.now.pictures());
+        if (!newPictures.equals(pictures)) {
+            Set<String> later = new TreeSet<>();
+            for (LoadedMod mod : Mods.all) if (mod.file != null && !swapped.contains(mod.id)) for (ModBlock block : mod.blocks) if (block.settings().containsKey(ModBlock.CLEAR) != block.fixed(ModBlock.CLEAR)) later.add(block.path + " " + ModBlock.CLEAR);
+            if (!later.isEmpty()) tell("restart the game for: " + String.join(", ", later), false);
+            waiting.add(Side.now.pictures());
+        }
         data = newData;
         pictures = newPictures;
         return CompletableFuture.allOf(waiting.toArray(CompletableFuture[]::new));
@@ -207,7 +220,7 @@ final class Reload {
             all.append(mod.id).append('\n');
             for (ModRecipe recipe : mod.recipes) all.append(recipe.id).append(recipe.json()).append('\n');
             for (ModItem item : mod.items) all.append(item.path).append(item.like()).append((Object) item.get("fuel")).append(item.breaks()).append((Object) item.get("stack size")).append((Object) item.get("repair")).append((Object) item.get("leftover")).append('\n');
-            for (ModBlock block : mod.blocks) all.append(block.path).append(block.fuel).append(block.drops).append(block.tool).append(block.level).append(block.like).append('\n');
+            for (ModBlock block : mod.blocks) all.append(block.path).append((Object) block.get("fuel")).append(block.drops).append((Object) block.get("tool")).append((Object) block.get("tool level")).append(block.like()).append(block.has("silkTouch")).append((Object) block.get("grows on")).append('\n');
             for (ModCommand command : mod.used.values()) all.append(command.words).append(command.cheats).append('\n');
         }
         return all.toString();
@@ -225,7 +238,8 @@ final class Reload {
             }
             for (ModBlock block : mod.blocks) {
                 all.append(block.path).append(block.name);
-                block.textures.forEach((side, file) -> all.append(side).append(file).append(stamp(file)));
+                all.append(block.like()).append(block.pictures());
+                for (Path file : block.files()) all.append(file).append(stamp(file));
                 all.append('\n');
             }
             for (ModKey key : mod.keys) all.append(key.path).append(key.name).append('\n');

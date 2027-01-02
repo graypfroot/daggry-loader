@@ -1,54 +1,79 @@
 package daggry.loader;
 
-import daggry.api.Block;
 import daggry.api.Look;
 import daggry.api.Mob;
 import daggry.api.Place;
+import daggry.api.PlacedBlock;
 import daggry.api.Player;
 import daggry.api.World;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.PitcherCropBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
 
 record Land(LoadedMod mod, ServerLevel real) implements World {
+    private static final int ALONE = 1 | 2 | 32, QUIET = 2 | 16 | 32, GROWN = 3;
+
+    private BlockPos spot(Place place) {
+        if (real.getServer() != Live.current()) throw new IllegalStateException("that world is closed, get a new one with game.world(\"" + name() + "\")");
+        return Live.spot(place);
+    }
+
     @Override
     public String name() {
         return Bits.name(real);
     }
 
     @Override
-    public Block block(Place place) {
-        String id = Bits.id(real.getBlockState(Live.spot(place)).getBlock());
-        return () -> id.equals("minecraft:cave_air") ? "minecraft:air" : id;
+    public PlacedBlock block(Place place) {
+        return Spot.at(mod, real, spot(place));
     }
 
     @Override
     public Look look(Place from, double distance) {
-        Live.spot(from);
+        spot(from);
         return Sight.look(mod, real, null, new Vec3(from.x(), from.y(), from.z()), Vec3.directionFromRotation(from.pitch(), from.yaw()), distance);
     }
 
     @Override
     public void set(Place place, String block) {
-        real.setBlockAndUpdate(Live.spot(place), Bits.block(block).defaultBlockState());
+        BlockPos at = spot(place);
+        BlockState wanted = block.contains("[") ? Spot.read(block).blockState() : Bits.block(block).defaultBlockState(), there = real.getBlockState(at), air = Blocks.AIR.defaultBlockState();
+        boolean lower = wanted.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF) && !Body.upper(wanted), tall = lower && !(wanted.getBlock() instanceof PitcherCropBlock && wanted.getValue(BlockStateProperties.AGE_4) < GROWN);
+        if (!Body.upper(wanted) && Body.upper(there) && real.getBlockState(at.below()).getBlock() == there.getBlock()) {
+            if (lower) at = at.below();
+            else real.setBlock(at.below(), real.getFluidState(at.below()).createLegacyBlock(), ALONE);
+        }
+        if (tall || lower && Body.upper(real.getBlockState(at.above()))) real.setBlock(at.above(), air, QUIET);
+        BlockState fits = Block.updateFromNeighbourShapes(wanted, real, at);
+        real.setBlockAndUpdate(at, fits.isAir() ? wanted : fits);
+        if (!tall) return;
+        real.setBlockAndUpdate(at.above(), wanted.setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.UPPER));
+        if (real.getBlockState(at).getBlock() != wanted.getBlock()) real.setBlockAndUpdate(at.above(), real.getFluidState(at.above()).createLegacyBlock());
     }
 
     @Override
     public void mine(Place place) {
-        real.destroyBlock(Live.spot(place), true);
+        real.destroyBlock(spot(place), true);
     }
 
     @Override
     public Mob spawn(String mob, Place place) {
-        Live.spot(place);
+        spot(place);
         Entity made = Bits.spawn(mob, real, place);
         if (made == null) throw new IllegalArgumentException("no mob called " + mob);
         return new Beast(mod, made);
@@ -56,26 +81,26 @@ record Land(LoadedMod mod, ServerLevel real) implements World {
 
     @Override
     public void drop(Place place, String item, int count) {
-        Live.spot(place);
+        spot(place);
         Items.each(item, count, stack -> real.addFreshEntity(new ItemEntity(real, place.x(), place.y(), place.z(), stack)));
     }
 
     @Override
     public void explode(Place place, double power, boolean breakBlocks) {
-        Live.spot(place);
+        spot(place);
         if (!(power >= 0) || power > 100) throw new IllegalArgumentException("explosion power has to be 0 to 100, not " + power);
         real.explode(null, place.x(), place.y(), place.z(), (float) power, breakBlocks ? Level.ExplosionInteraction.TNT : Level.ExplosionInteraction.NONE);
     }
 
     @Override
     public void sound(Place place, String sound) {
-        Live.spot(place);
+        spot(place);
         real.playSound(null, place.x(), place.y(), place.z(), Bits.sound(sound).value(), SoundSource.BLOCKS, 1, 1);
     }
 
     @Override
     public void particles(Place place, String particle, int count) {
-        Live.spot(place);
+        spot(place);
         real.sendParticles(Bits.particle(particle), place.x(), place.y(), place.z(), count, 0.3, 0.3, 0.3, 0.02);
     }
 
@@ -96,7 +121,7 @@ record Land(LoadedMod mod, ServerLevel real) implements World {
 
     @Override
     public List<Mob> mobs(Place near, double distance) {
-        Live.spot(near);
+        spot(near);
         List<Mob> all = mobs();
         all.removeIf(mob -> ((Beast) mob).real().distanceToSqr(near.x(), near.y(), near.z()) > distance * distance);
         return all;

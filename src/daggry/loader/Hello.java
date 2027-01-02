@@ -11,6 +11,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -80,7 +81,7 @@ final class Hello {
             try {
                 JsonObject answer = JsonParser.parseString(new String(login.answer, StandardCharsets.UTF_8)).getAsJsonObject();
                 if (answer.get("format").getAsInt() != FORMAT) return "this server has another version of daggry, get the newest one.";
-                login.friend = answer.get("ok").getAsBoolean();
+                login.friend = answer.get("ok").getAsBoolean() && (answer.has("kinds") || Blocks.made.stream().allMatch(Body::plain));
                 if (login.friend) for (JsonElement mod : answer.getAsJsonArray("mods")) login.mods.add(mod.getAsString());
                 if (login.friend || !needed) return null;
             } catch (RuntimeException | StackOverflowError broken) {
@@ -147,6 +148,12 @@ final class Hello {
         return sorted(all, BuiltInRegistries.ITEM::getId);
     }
 
+    static int firstState(List<Block> blocks) {
+        int first = Integer.MAX_VALUE;
+        for (Block block : blocks) for (BlockState state : block.getStateDefinition().getPossibleStates()) first = Math.min(first, Block.BLOCK_STATE_REGISTRY.getId(state));
+        return first;
+    }
+
     static boolean synced() {
         return Hello.class.getClassLoader().getResource("net/fabricmc/fabric/impl/registry/sync/RegistrySyncManager.class") != null;
     }
@@ -166,18 +173,21 @@ final class Hello {
             mods.add(one);
         }
         all.add("mods", mods);
-        JsonArray names = new JsonArray(), states = new JsonArray(), things = new JsonArray();
+        JsonArray names = new JsonArray(), states = new JsonArray(), kinds = new JsonArray(), things = new JsonArray();
         List<Block> blocks = blocks();
         for (Block block : blocks) {
             names.add(Bits.id(block));
             states.add(block.getStateDefinition().getPossibleStates().size());
+            kinds.add(Body.kind(block));
         }
         List<Item> items = items();
         for (Item item : items) things.add(Bits.id(item));
         all.add("blocks", names);
         all.add("states", states);
+        all.add("kinds", kinds);
         all.add("items", things);
         all.addProperty("firstBlock", first(blocks, BuiltInRegistries.BLOCK::getId));
+        all.addProperty("firstState", firstState(blocks));
         all.addProperty("firstItem", first(items, BuiltInRegistries.ITEM::getId));
         all.addProperty("allStates", Block.BLOCK_STATE_REGISTRY.size());
         all.addProperty("synced", synced());

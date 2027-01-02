@@ -54,6 +54,7 @@ final class LoadedMod implements Game {
     volatile LoadedMod half;
     final List<ModItem> items = new ArrayList<>();
     final List<ModBlock> blocks = new ArrayList<>();
+    final Map<String, ModBlock> named = new HashMap<>();
     final List<ModKey> keys = new ArrayList<>();
     final List<ModRecipe> recipes = new ArrayList<>();
     final ModCommand.Node commands = new ModCommand.Node(null);
@@ -97,6 +98,7 @@ final class LoadedMod implements Game {
         checkName("block", path);
         ModBlock block = new ModBlock(this, path);
         blocks.add(block);
+        named.put(path, block);
         return block;
     }
 
@@ -132,6 +134,11 @@ final class LoadedMod implements Game {
         recipe(to, 1, "", "smelting").from(from);
         recipe(to, 1, "_from_smoking", "smoking").from(from);
         recipe(to, 1, "_from_campfire", "campfire_cooking").from(from);
+    }
+
+    @Override
+    public Recipe cut(String item, int count) {
+        return recipe(item, count, "_from_stonecutting", "stonecutting");
     }
 
     @Override
@@ -214,7 +221,7 @@ final class LoadedMod implements Game {
         }
         for (ModBlock block : old.blocks) {
             if (blocks.stream().anyMatch(b -> b.path.equals(block.path))) continue;
-            block.use.clear();
+            block.quiet();
             blocks.add(block);
             if (file != null) later.add("removed block " + block.path);
         }
@@ -228,19 +235,15 @@ final class LoadedMod implements Game {
     }
 
     private static void changed(String name, Map<String, Object> before, Map<String, Object> now, Set<String> later) {
-        now.forEach((what, value) -> {
-            if (!java.util.Objects.equals(before.get(what), value)) later.add(name + " " + what);
-        });
+        Set<String> all = new TreeSet<>(before.keySet());
+        all.addAll(now.keySet());
+        for (String what : all) if (!java.util.Objects.equals(before.get(what), now.get(what))) later.add(name + " " + what);
     }
 
     String hash() {
         StringBuilder all = new StringBuilder();
         for (ModItem item : items) all.append(item.path).append(new TreeMap<>(item.settings())).append(item.use.isEmpty());
-        for (ModBlock block : blocks) {
-            all.append(block.path).append(block.use.isEmpty()).append(block.tool);
-            if (block.fuel != null) all.append("fuel").append(block.fuel);
-            block.settings().forEach((name, value) -> all.append(name).append(value));
-        }
+        for (ModBlock block : blocks) all.append(block.hash());
         return Integer.toHexString(all.toString().hashCode());
     }
 

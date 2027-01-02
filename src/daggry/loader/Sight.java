@@ -1,10 +1,10 @@
 package daggry.loader;
 
-import daggry.api.Block;
 import daggry.api.Living;
 import daggry.api.Look;
 import daggry.api.Mob;
 import daggry.api.Place;
+import daggry.api.PlacedBlock;
 import daggry.api.Player;
 
 import net.minecraft.core.BlockPos;
@@ -14,6 +14,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -26,7 +27,7 @@ final class Sight {
     private static final double MOVED = 6;
     private static final BlockHitResult END = BlockHitResult.miss(Vec3.ZERO, net.minecraft.core.Direction.UP, BlockPos.ZERO);
 
-    private record Seen(Place place, Place hit, Block block, Living living) implements Look {
+    private record Seen(Place place, Place hit, PlacedBlock block, Living living) implements Look {
         @Override
         public Mob mob() {
             return living instanceof Mob mob ? mob : null;
@@ -62,9 +63,10 @@ final class Sight {
             end = hit;
         }
         Place hit = new Place(Bits.name(level), end.x, end.y, end.z);
-        if (found != null) return new Seen(Being.place(found), hit, () -> "minecraft:air", Being.of(mod, found));
-        if (!blocked) return new Seen(hit, hit, () -> "minecraft:air", null);
-        String id = Bits.id(level.getBlockState(wall.getBlockPos()).getBlock());
-        return new Seen(Live.place(level, wall.getBlockPos()), hit, () -> id, null);
+        PlacedBlock nothing = new Spot(mod, level, BlockPos.containing(end), Blocks.AIR.defaultBlockState(), null);
+        if (found != null) return new Seen(Being.place(found), hit, nothing, Being.of(mod, found));
+        if (!blocked) return new Seen(hit, hit, nothing, null);
+        BlockPos at = wall.getBlockPos();
+        return new Seen(Spots.place(level, at, level.getBlockState(at)), hit, Spot.at(mod, level, at), null);
     }
 }

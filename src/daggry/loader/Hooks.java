@@ -48,8 +48,15 @@ import net.minecraft.world.item.crafting.TransmuteRecipe;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.LadderBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.SolidDebugger;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ImposterProtoChunk;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.storage.SerializableChunkData;
 import net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -241,7 +248,33 @@ public final class Hooks {
     }
 
     public static void levelTicked(ServerLevel level) {
+        Spots.tick(level);
         Track.record(level);
+    }
+
+    public static void changed(BlockState old, LevelChunk chunk, BlockPos at, BlockState now, int flags) {
+        if (old != now) Spots.changed(chunk, at, old, now, (flags & Block.UPDATE_MOVE_BY_PISTON) != 0);
+    }
+
+    public static boolean ladder(BlockState state, Object block) {
+        return state.is((Block) block) || state.getBlock() instanceof LadderBlock;
+    }
+
+    public static void pushed(Level level, BlockEntity made) {
+        Spots.pushed(level, made);
+    }
+
+    public static void started(ServerLevel level, LevelChunk chunk) {
+        Spots.started(chunk);
+    }
+
+    public static void chunkSaved(SerializableChunkData to, ChunkAccess from) {
+        byte[] bytes = from instanceof LevelChunk chunk ? Spots.save(chunk) : from instanceof ImposterProtoChunk shown ? Spots.save(shown.getWrapped()) : null;
+        if (bytes != null) to.structureData().putByteArray("daggry", bytes);
+    }
+
+    public static void chunkLoaded(ProtoChunk made, SerializableChunkData from) {
+        if (made instanceof ImposterProtoChunk shown) from.structureData().getByteArray("daggry").ifPresent(bytes -> Spots.load(shown.getWrapped(), bytes));
     }
 
     public static boolean unseen(Entity entity, ServerPlayer viewer) {
